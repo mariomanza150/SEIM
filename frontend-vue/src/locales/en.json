@@ -1323,6 +1323,7 @@
     "createAndBuild": "Create and open builder",
     "openBuilder": "Open builder",
     "empty": "No form types yet.",
+    "paginationAria": "Form builders pagination",
     "loadError": "Failed to load form types.",
     "loadDetailError": "Failed to load this form.",
     "createError": "Could not create the form.",

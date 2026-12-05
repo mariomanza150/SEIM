@@ -21,11 +21,32 @@ export function applicationHostCountry(app) {
   return (app.host_institution_country || nested || '').trim()
 }
 
-function parseLocalDate(value) {
-  const iso = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T)/)
+/**
+ * Parse a calendar date (YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss…) as a *local*
+ * date, never via UTC midnight. Date-only API values must stay on the same
+ * calendar day in America/Mexico_City (UTC−6) and other negative offsets.
+ */
+export function parseLocalDate(value) {
+  // new Date(null) is Unix epoch — treat missing values as absent.
+  if (value == null || value === '') return null
+  const iso = String(value).match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T)/)
   if (iso) return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]))
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? null : date
+}
+
+/** Normalize API / input values to a YYYY-MM-DD calendar date string. */
+export function toDateOnlyString(value) {
+  if (value == null || value === '') return ''
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const y = value.getFullYear()
+    const m = String(value.getMonth() + 1).padStart(2, '0')
+    const d = String(value.getDate()).padStart(2, '0')
+    return `${y}-${m}-${d}`
+  }
+  const raw = String(value).trim()
+  const match = raw.match(/^(\d{4}-\d{2}-\d{2})/)
+  return match ? match[1] : ''
 }
 
 export function applicationProgramDuration({ app, locale, fallback = '' }) {
@@ -101,13 +122,14 @@ export function formatCalendarEventTitle({ title, status, t, te }) {
     .replace(`(${human})`, `(${label})`)
 }
 
-export function formatDate({ dateString, locale, fallback = 'N/A' }) {
+export function formatDate({ dateString, locale, fallback = 'N/A', month = 'short' } = {}) {
   if (!dateString) return fallback
-  const date = new Date(dateString)
+  const date = parseLocalDate(dateString)
+  if (!date) return fallback
   const localeTag = locale === 'es' ? 'es' : 'en-US'
   return date.toLocaleDateString(localeTag, {
     year: 'numeric',
-    month: 'short',
+    month,
     day: 'numeric',
   })
 }
