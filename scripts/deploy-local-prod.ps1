@@ -190,7 +190,7 @@ function Invoke-PreMigrateDbBackup([string]$Project, [string]$Compose, [string]$
     $verifyArgs = @(
         "compose", "-p", $Project, "-f", $Compose, "--env-file", $EnvPath,
         "exec", "-T", "db",
-        "pg_restore", "--list", "-"
+        "pg_restore", "--list"
     )
     $verifyProc = Start-Process -FilePath "docker" -ArgumentList $verifyArgs -NoNewWindow -PassThru `
         -RedirectStandardInput $outFile `

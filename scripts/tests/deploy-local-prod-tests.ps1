@@ -39,7 +39,14 @@ case "$*" in
     # Enough bytes for the default SEIM_DB_BACKUP_MIN_BYTES=1024 size gate.
     python3 -c 'import sys; sys.stdout.buffer.write(b"P"*1200)'
     exit 0;;
-  *'pg_restore --list'*|*pg_restore*)
+  *pg_restore*)
+    # pg_restore treats "-" as a filename; stdin works only when no path is given.
+    # Match a trailing " --list -" / " --list - " only (not "--list" itself).
+    case " $* " in
+      *" pg_restore --list - "*|*" --list - "*)
+        echo "fake docker: reject pg_restore filename '-'; omit path so TOC is read from stdin" >&2
+        exit 99;;
+    esac
     if [ "${FAKE_RESTORE_LIST_EXIT:-0}" != "0" ]; then exit "$FAKE_RESTORE_LIST_EXIT"; fi
     printf '%s\n' '; Archive created at' 'TOC Entries' '1; 2615 16386 SCHEMA - public seimuser'
     exit 0;;
@@ -122,6 +129,7 @@ try {
         Assert (@($r.Calls | Where-Object { $_ -match 'up -d --no-build --wait --wait-timeout 180 db redis' }).Count -eq 1) "db/redis up first"
         Assert (@($r.Calls | Where-Object { $_ -match 'pg_dump' }).Count -eq 1) "pg_dump before migrate"
         Assert (@($r.Calls | Where-Object { $_ -match 'pg_restore --list' }).Count -eq 1) "pg_restore --list verifies dump"
+        Assert (@($r.Calls | Where-Object { $_ -match 'pg_restore --list -' }).Count -eq 0) "pg_restore must not get '-' filename"
         Assert (@($r.Calls | Where-Object { $_ -match 'run --rm migrate' }).Count -eq 1) "one-shot migrate"
         Assert (@($r.Calls | Where-Object { $_ -match 'up -d --no-build --remove-orphans --wait --wait-timeout 180 \[lock=held\]' }).Count -eq 1) "app up"
         Assert (@($r.Calls | Where-Object { $_ -match 'tag .*last-good' }).Count -ge 1) "last-good tagged"
