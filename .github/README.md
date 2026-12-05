@@ -53,7 +53,7 @@ Runs on: **after CI succeeds** on `main` / `master`, or `workflow_dispatch`
 
 **Migrate path:** deploy brings up `db`/`redis`, takes a `pg_dump`, **verifies** it (`size >= SEIM_DB_BACKUP_MIN_BYTES` + `pg_restore --list`), then runs the one-shot Compose `migrate` profile and rolls out app containers. An unverified dump aborts the deploy before migrate. Web startup no longer runs `migrate` or `collectstatic` (statics are baked into `Dockerfile.prod`).
 
-**Local registry (no GHCR):** `deploy/docker-compose.registry.yml` runs `registry:2` on `127.0.0.1:${LOCAL_REGISTRY_PORT:-5000}` only. Deploy builds `LOCAL_REGISTRY/seim-app:<git-sha>` (and `seim-toefl`), smoke-tests the app image (empty Postgres → migrate → `check --deploy` → `/health/live/`), pushes the SHA tag, deploys that exact tag, then promotes `last-good` after health passes. Configure Docker Engine `insecure-registries` for the loopback address. Do not use a GitHub token or GHCR on this path.
+**Local registry (no GHCR):** `deploy/docker-compose.registry.yml` runs `registry:2` on `127.0.0.1:${LOCAL_REGISTRY_PORT:-5000}` only. Deploy builds `LOCAL_REGISTRY/seim-app:<git-sha>` (and `seim-toefl`), pushes the SHA tag, deploys that exact tag, then smoke-tests the **running** stack (`docker compose exec` + `/health/live/` + `/health/` — no `docker run`), then promotes `last-good` after health passes. Configure Docker Engine `insecure-registries` for the loopback address. Do not use a GitHub token or GHCR on this path.
 
 **Maintenance lock and timeouts:** the deploy takes the machine-wide maintenance lock
 (`C:\ProgramData\ops\maintenance.lock`, `scripts/maintenance-lock.ps1`, same protocol as local-ai-stack) before the
