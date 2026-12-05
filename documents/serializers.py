@@ -424,8 +424,6 @@ class DocumentSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             "id",
-            "application",
-            "type",
             "uploaded_by",
             "uploaded_by_name",
             "validated_at",
