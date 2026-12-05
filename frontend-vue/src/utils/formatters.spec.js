@@ -17,6 +17,12 @@ describe('date-only calendar helpers', () => {
     expect(date.getDate()).toBe(15)
   })
 
+  it('parseLocalDate returns null for missing values (not Unix epoch)', () => {
+    expect(parseLocalDate(null)).toBeNull()
+    expect(parseLocalDate(undefined)).toBeNull()
+    expect(parseLocalDate('')).toBeNull()
+  })
+
   it('formatDate does not shift date-only values (America/Mexico_City regression)', () => {
     const en = formatDate({ dateString: '2027-01-15', locale: 'en' })
     const es = formatDate({ dateString: '2027-01-15', locale: 'es' })

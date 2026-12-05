@@ -27,7 +27,9 @@ export function applicationHostCountry(app) {
  * calendar day in America/Mexico_City (UTC−6) and other negative offsets.
  */
 export function parseLocalDate(value) {
-  const iso = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T)/)
+  // new Date(null) is Unix epoch — treat missing values as absent.
+  if (value == null || value === '') return null
+  const iso = String(value).match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T)/)
   if (iso) return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]))
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? null : date
