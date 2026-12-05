@@ -249,10 +249,11 @@ Manual run:
 SKIP_RETENTION=1 /opt/seim/scripts/backup_db_s3.sh
 ```
 
-**Restore (custom format):**
+**Restore (custom format):** follow the full operator procedure in **[restore_runbook.md](restore_runbook.md)** (verify with `pg_restore --list`, quiesce writers, restore, migrate, smoke). Short form:
 
 ```bash
 aws s3 cp s3://your-seim-backup-bucket/db_backups/seim_YYYYMMDDTHHMMSSZ.dump ./restore.dump
+docker exec -i seim-postgres-lean pg_restore --list - < restore.dump | head
 docker exec -i seim-postgres-lean pg_restore -U seimuser -d seim --clean --if-exists < restore.dump
 ```
 
