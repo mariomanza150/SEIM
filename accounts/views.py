@@ -822,8 +822,12 @@ class ResendVerificationEmailView(APIView):
             "required": ["email"],
         },
         responses={
-            200: {"description": "Verification email sent"},
-            400: {"description": "Email already verified or not found"},
+            200: {
+                "description": (
+                    "Generic acknowledgement (sent, unknown, or already verified)"
+                )
+            },
+            400: {"description": "Email field missing"},
             429: {"description": "Too many requests"},
         },
     )
@@ -846,11 +850,11 @@ class ResendVerificationEmailView(APIView):
                 status=status.HTTP_200_OK,
             )
 
-        # Check if already verified (does not consume the per-email cooldown)
+        # Already verified: same generic 200 as unknown emails (no account enumeration).
         if user.is_email_verified:
             return Response(
-                {"error": "Email is already verified"},
-                status=status.HTTP_400_BAD_REQUEST,
+                {"message": "If the email exists, a verification link has been sent."},
+                status=status.HTTP_200_OK,
             )
 
         allowed, retry_after = check_resend_verification_allowed(user.email)
