@@ -91,7 +91,7 @@ if [[ "${DUMP_SIZE}" -lt "${BACKUP_MIN_BYTES}" ]]; then
 fi
 step "Verify dump (pg_restore --list)"
 docker compose -p "$PROJECT_NAME" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
-    exec -T db pg_restore --list - < "$DUMP_FILE" > "$TOC_FILE"
+    exec -T db pg_restore --list < "$DUMP_FILE" > "$TOC_FILE"
 if [[ ! -s "$TOC_FILE" ]]; then
     echo "ERROR: pg_restore --list produced empty TOC; migrate aborted" >&2
     exit 1
