@@ -2,11 +2,18 @@
 # docker-compose.yml (avoids orphan warnings and accidental mixing with dev/test profiles).
 name: seim-localprod
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   db:
-    image: postgres:15-alpine
+    image: postgres:15.20-alpine
     container_name: seim-db-local-prod
     restart: unless-stopped
+    logging: *default-logging
     environment:
       POSTGRES_DB: seim_prod
       POSTGRES_USER: seimuser
@@ -26,9 +33,10 @@ services:
       retries: 5
 
   redis:
-    image: redis:7.2-alpine
+    image: redis:7.2.17-alpine
     container_name: seim-redis-local-prod
     restart: unless-stopped
+    logging: *default-logging
     command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-redis123}
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-redis123}
@@ -65,6 +73,7 @@ services:
       - .env.local-prod
     profiles: ["migrate"]
     restart: "no"
+    logging: *default-logging
     command: ["python", "manage.py", "migrate", "--noinput"]
     networks:
       - seim-prod-network
@@ -103,6 +112,7 @@ services:
     env_file:
       - .env.local-prod
     restart: unless-stopped
+    logging: *default-logging
     # See scripts/local-prod-web-entry.sh — waits for Postgres TCP, then gunicorn.
     # Migrations: ``migrate`` service. Statics: baked in Dockerfile.prod (do not mount over staticfiles).
     command: ["bash", "/app/scripts/local-prod-web-entry.sh"]
@@ -188,6 +198,7 @@ services:
     env_file:
       - .env.local-prod
     restart: unless-stopped
+    logging: *default-logging
     command: celery -A seim worker --loglevel=info --concurrency=2
     volumes:
       - media_prod_volume:/app/media
@@ -241,6 +252,7 @@ services:
     env_file:
       - .env.local-prod
     restart: unless-stopped
+    logging: *default-logging
     command: celery -A seim beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler
     volumes:
       - logs_prod_volume:/app/logs
@@ -280,6 +292,7 @@ services:
       dockerfile: Dockerfile
     container_name: seim-toefl-local-prod
     restart: unless-stopped
+    logging: *default-logging
     ports:
       - "5020:5000"
     volumes:
@@ -313,6 +326,7 @@ services:
       web:
         condition: service_healthy
     restart: unless-stopped
+    logging: *default-logging
     mem_limit: ${CLOUDFLARED_MEM_LIMIT:-128m}
     mem_reservation: ${CLOUDFLARED_MEM_RESERVATION:-32m}
     cpus: ${CLOUDFLARED_CPUS:-0.25}
@@ -331,6 +345,7 @@ services:
     image: willfarrell/autoheal:1.2.0
     profiles: ["autoheal"]
     restart: unless-stopped
+    logging: *default-logging
     environment:
       AUTOHEAL_CONTAINER_LABEL: autoheal
       AUTOHEAL_INTERVAL: ${AUTOHEAL_INTERVAL:-10}

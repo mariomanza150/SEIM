@@ -60,6 +60,9 @@ $ScriptDeadline = (Get-Date).AddSeconds($TotalBudgetSec)
 $DbBackupDirRel = if ($env:SEIM_DB_BACKUP_DIR) { $env:SEIM_DB_BACKUP_DIR.Trim() } else { "backups/local-prod" }
 $DbBackupKeep = 10
 if ($env:SEIM_DB_BACKUP_KEEP -match '^\d+$') { $DbBackupKeep = [int]$env:SEIM_DB_BACKUP_KEEP }
+# Fail the deploy if the dump is smaller than this (bytes). Empty/corrupt dumps are often tiny.
+$DbBackupMinBytes = 1024
+if ($env:SEIM_DB_BACKUP_MIN_BYTES -match '^\d+$') { $DbBackupMinBytes = [int]$env:SEIM_DB_BACKUP_MIN_BYTES }
 $RegistryCompose = Join-Path $ProjectRoot "deploy/docker-compose.registry.yml"
 $LocalRegistry = "127.0.0.1:5000"
 $AppImage = ""
@@ -146,11 +149,14 @@ function Get-EnvFileValue([string]$Path, [string]$Key, [string]$Default = "") {
 
 function Invoke-PreMigrateDbBackup([string]$Project, [string]$Compose, [string]$EnvPath, [int]$TimeoutSec) {
     # Custom-format dump from the running db container into SEIM_DB_BACKUP_DIR (host path).
+    # Verifies with size check + pg_restore --list before migrate; fails the deploy if unverified.
     $dbPass = Get-EnvFileValue $EnvPath "DB_PASSWORD" "changeme123"
     $backupRoot = if ([System.IO.Path]::IsPathRooted($DbBackupDirRel)) { $DbBackupDirRel } else { Join-Path $ProjectRoot $DbBackupDirRel }
     New-Item -ItemType Directory -Force -Path $backupRoot | Out-Null
     $stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMddTHHmmssZ")
     $outFile = Join-Path $backupRoot ("seim_prod-" + $stamp + ".dump")
+    $listOut = Join-Path $backupRoot ("seim_prod-" + $stamp + ".toc.txt")
+    $listErr = Join-Path $backupRoot ("seim_prod-" + $stamp + ".toc.err")
     Write-Host "pg_dump -> $outFile"
     $dumpArgs = @(
         "compose", "-p", $Project, "-f", $Compose, "--env-file", $EnvPath,
@@ -169,10 +175,52 @@ function Invoke-PreMigrateDbBackup([string]$Project, [string]$Compose, [string]$
         $err = if (Test-Path (Join-Path $backupRoot "pg_dump.err")) { Get-Content (Join-Path $backupRoot "pg_dump.err") -Raw } else { "" }
         throw "pg_dump failed (exit $($proc.ExitCode)): $err"
     }
-    # Retention: keep newest N dumps.
+
+    if (-not (Test-Path $outFile)) {
+        throw "pg_dump verification failed: dump file missing at $outFile"
+    }
+    $dumpSize = (Get-Item -LiteralPath $outFile).Length
+    Write-Host "pg_dump size: $dumpSize bytes (minimum $DbBackupMinBytes)"
+    if ($dumpSize -lt $DbBackupMinBytes) {
+        throw "pg_dump verification failed: dump size $dumpSize bytes is below minimum $DbBackupMinBytes (SEIM_DB_BACKUP_MIN_BYTES)"
+    }
+
+    # TOC listing proves the custom-format archive is readable before any migrate runs.
+    Write-Host "pg_restore --list (verify TOC) <- $outFile"
+    $verifyArgs = @(
+        "compose", "-p", $Project, "-f", $Compose, "--env-file", $EnvPath,
+        "exec", "-T", "db",
+        "pg_restore", "--list"
+    )
+    $verifyProc = Start-Process -FilePath "docker" -ArgumentList $verifyArgs -NoNewWindow -PassThru `
+        -RedirectStandardInput $outFile `
+        -RedirectStandardOutput $listOut `
+        -RedirectStandardError $listErr
+    $null = $verifyProc.Handle
+    if (-not $verifyProc.WaitForExit($TimeoutSec * 1000)) {
+        Write-Host "pg_restore --list did not finish in ${TimeoutSec}s; killing it" -ForegroundColor Red
+        & taskkill /T /F /PID $verifyProc.Id | Out-Host
+        throw "pg_restore --list timed out after ${TimeoutSec}s (dump not verified; migrate aborted)"
+    }
+    if ($verifyProc.ExitCode -ne 0) {
+        $verr = if (Test-Path $listErr) { Get-Content $listErr -Raw } else { "" }
+        throw "pg_restore --list failed (exit $($verifyProc.ExitCode)); dump not verified, migrate aborted: $verr"
+    }
+    $toc = if (Test-Path $listOut) { Get-Content $listOut -Raw } else { "" }
+    if (-not $toc -or $toc.Trim().Length -lt 1) {
+        throw "pg_restore --list produced empty TOC; dump not verified, migrate aborted"
+    }
+    Write-Host "pg_dump verified (size + TOC OK)"
+
+    # Retention: keep newest N dumps (and matching TOC sidecars).
     $dumps = @(Get-ChildItem -Path $backupRoot -Filter "seim_prod-*.dump" | Sort-Object LastWriteTime -Descending)
     if ($dumps.Count -gt $DbBackupKeep) {
-        $dumps | Select-Object -Skip $DbBackupKeep | ForEach-Object { Remove-Item -Force $_.FullName }
+        $dumps | Select-Object -Skip $DbBackupKeep | ForEach-Object {
+            $stem = [System.IO.Path]::GetFileNameWithoutExtension($_.Name)
+            Remove-Item -Force $_.FullName -ErrorAction SilentlyContinue
+            Remove-Item -Force (Join-Path $backupRoot ($stem + ".toc.txt")) -ErrorAction SilentlyContinue
+            Remove-Item -Force (Join-Path $backupRoot ($stem + ".toc.err")) -ErrorAction SilentlyContinue
+        }
     }
 }
 
