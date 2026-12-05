@@ -11,7 +11,7 @@
         />
       </template>
       <template #actions>
-        <button type="button" class="btn btn-outline-secondary" :disabled="loading" @click="fetchForms">
+        <button type="button" class="btn btn-outline-secondary" :disabled="loading" @click="fetchForms(pagination.currentPage)">
           <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>{{ t('adminCommon.refresh') }}
         </button>
         <button type="button" class="btn btn-primary" data-testid="dynforms-create" @click="openCreate">
@@ -34,7 +34,7 @@
         </div>
         <div class="col-md-3">
           <label class="form-label">{{ t('adminForms.filterType') }}</label>
-          <select v-model="filters.form_type" class="form-select" @change="fetchForms">
+          <select v-model="filters.form_type" class="form-select" @change="fetchForms(1)">
             <option value="">{{ t('adminCommon.filterAll') }}</option>
             <option v-for="opt in formTypeOptions" :key="opt.value" :value="opt.value">
               {{ opt.label }}
@@ -45,7 +45,7 @@
       <template #advanced>
         <div class="col-md-4">
           <label class="form-label">{{ t('adminCommon.sortLabel') }}</label>
-          <select v-model="filters.ordering" class="form-select" @change="fetchForms">
+          <select v-model="filters.ordering" class="form-select" @change="fetchForms(1)">
             <option value="name">{{ t('adminForms.sortNameAsc') }}</option>
             <option value="-created_at">{{ t('adminForms.sortNewest') }}</option>
           </select>
@@ -120,6 +120,15 @@
       </template>
       </ResponsiveList>
     </div>
+      <Pagination
+        :count="pagination.count"
+        :page-size="pagination.pageSize"
+        :current-page="pagination.currentPage"
+        :can-go-previous="!!pagination.previous"
+        :can-go-next="!!pagination.next"
+        :aria-label="t('adminDynforms.paginationAria')"
+        @page-change="goToPage"
+      />
     </PageStateShell>
 
     <FormModal
@@ -154,9 +163,11 @@ import PageHeader from '@/components/PageHeader.vue'
 import PageBreadcrumb from '@/components/PageBreadcrumb.vue'
 import PageStateShell from '@/components/State/PageStateShell.vue'
 import FormModal from '@/components/FormModal.vue'
+import Pagination from '@/components/Pagination.vue'
 import api from '@/services/api'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
+import { resolveListPage } from '@/utils/listPage'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -168,6 +179,13 @@ const error = ref(null)
 const forms = ref([])
 const mutating = ref(false)
 const filters = ref({ search: '', form_type: '', ordering: 'name' })
+const pagination = ref({
+  count: 0,
+  next: null,
+  previous: null,
+  currentPage: 1,
+  pageSize: 20,
+})
 
 const mobileColumns = computed(() => [
   { key: 'name', label: t('adminForms.columns.name') },
@@ -196,23 +214,50 @@ function normalizeApiList(data) {
 let searchTimeout = null
 function debouncedSearch() {
   clearTimeout(searchTimeout)
-  searchTimeout = setTimeout(() => fetchForms(), 400)
+  searchTimeout = setTimeout(() => fetchForms(1), 400)
 }
 
 function clearFilters() {
   filters.value = { search: '', form_type: '', ordering: 'name' }
-  fetchForms()
+  fetchForms(1)
 }
 
-async function fetchForms() {
+function goToPage(page) {
+  fetchForms(page)
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
+async function fetchForms(page = 1) {
+  const pageNumber = resolveListPage(page)
   loading.value = true
   error.value = null
   try {
-    const params = { ordering: filters.value.ordering }
+    const params = {
+      ordering: filters.value.ordering,
+      page: pageNumber,
+    }
     if (filters.value.search) params.search = filters.value.search
     if (filters.value.form_type) params.form_type = filters.value.form_type
     const response = await api.get('/api/application-forms/form-types/', { params })
-    forms.value = normalizeApiList(response.data)
+    const data = response.data
+    forms.value = normalizeApiList(data)
+    if (data && typeof data === 'object' && data.count !== undefined) {
+      pagination.value = {
+        count: data.count,
+        next: data.next,
+        previous: data.previous,
+        currentPage: pageNumber,
+        pageSize: pagination.value.pageSize,
+      }
+    } else {
+      pagination.value = {
+        count: forms.value.length,
+        next: null,
+        previous: null,
+        currentPage: 1,
+        pageSize: pagination.value.pageSize,
+      }
+    }
   } catch {
     error.value = t('adminDynforms.loadError')
   } finally {
@@ -269,7 +314,12 @@ async function confirmDelete(row) {
   try {
     await api.delete(`/api/application-forms/form-types/${row.id}/`)
     success(t('adminForms.toastDeleted'))
-    await fetchForms()
+    const remainingOnPage = forms.value.length - 1
+    const pageAfterDelete =
+      remainingOnPage <= 0 && pagination.value.currentPage > 1
+        ? pagination.value.currentPage - 1
+        : pagination.value.currentPage
+    await fetchForms(pageAfterDelete)
   } catch {
     errorToast(t('adminForms.deleteToastError'))
   } finally {
@@ -277,5 +327,5 @@ async function confirmDelete(row) {
   }
 }
 
-onMounted(fetchForms)
+onMounted(() => fetchForms(1))
 </script>

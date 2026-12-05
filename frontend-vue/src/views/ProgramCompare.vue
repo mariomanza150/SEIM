@@ -206,6 +206,7 @@ import {
   compareIdsToQueryParam,
   MAX_COMPARE_PROGRAMS,
 } from '@/utils/programCompareQuery'
+import { formatDate as formatCalendarDate } from '@/utils/formatters'
 
 const route = useRoute()
 const router = useRouter()
@@ -227,12 +228,10 @@ const selectedPrograms = computed(() => {
 })
 
 function formatDate(d) {
-  if (!d) return t('programComparePage.emDash')
-  const loc = locale.value === 'es' ? 'es' : 'en-US'
-  return new Date(d).toLocaleDateString(loc, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
+  return formatCalendarDate({
+    dateString: d,
+    locale: locale.value,
+    fallback: t('programComparePage.emDash'),
   })
 }
 
