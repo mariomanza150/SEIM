@@ -35,7 +35,14 @@ case "$*" in
     done
     rm -f "$MAINTENANCE_LOCK.takeover"
     exit 0;;
-  *pg_dump*) printf 'PGDMP'; exit 0;;
+  *pg_dump*)
+    # Enough bytes for the default SEIM_DB_BACKUP_MIN_BYTES=1024 size gate.
+    python3 -c 'import sys; sys.stdout.buffer.write(b"P"*1200)'
+    exit 0;;
+  *'pg_restore --list'*|*pg_restore*)
+    if [ "${FAKE_RESTORE_LIST_EXIT:-0}" != "0" ]; then exit "$FAKE_RESTORE_LIST_EXIT"; fi
+    printf '%s\n' '; Archive created at' 'TOC Entries' '1; 2615 16386 SCHEMA - public seimuser'
+    exit 0;;
   *'run --rm migrate'*) exit ${FAKE_MIGRATE_EXIT:-0};;
   *'docker-compose.registry.yml'*|*'up -d --wait --wait-timeout 60'*) exit 0;;
   *'up -d --no-build --wait'*'db redis'*) exit ${FAKE_DATA_UP_EXIT:-0};;
@@ -114,6 +121,7 @@ try {
         Assert (@($r.Calls | Where-Object { $_ -match 'push 127.0.0.1:5000/seim-app:testdeadbeef' }).Count -ge 1) "push sha"
         Assert (@($r.Calls | Where-Object { $_ -match 'up -d --no-build --wait --wait-timeout 180 db redis' }).Count -eq 1) "db/redis up first"
         Assert (@($r.Calls | Where-Object { $_ -match 'pg_dump' }).Count -eq 1) "pg_dump before migrate"
+        Assert (@($r.Calls | Where-Object { $_ -match 'pg_restore --list' }).Count -eq 1) "pg_restore --list verifies dump"
         Assert (@($r.Calls | Where-Object { $_ -match 'run --rm migrate' }).Count -eq 1) "one-shot migrate"
         Assert (@($r.Calls | Where-Object { $_ -match 'up -d --no-build --remove-orphans --wait --wait-timeout 180 \[lock=held\]' }).Count -eq 1) "app up"
         Assert (@($r.Calls | Where-Object { $_ -match 'tag .*last-good' }).Count -ge 1) "last-good tagged"
@@ -124,7 +132,17 @@ try {
         $r = Invoke-Deploy @{} @("-SkipMigrate")
         Assert ($r.Code -eq 0) "exit $($r.Code): $($r.Out)"
         Assert (@($r.Calls | Where-Object { $_ -match 'pg_dump' }).Count -eq 1) "still dumps"
+        Assert (@($r.Calls | Where-Object { $_ -match 'pg_restore --list' }).Count -eq 1) "still verifies"
         Assert (@($r.Calls | Where-Object { $_ -match 'run --rm migrate' }).Count -eq 0) "no migrate"
+    }
+
+    Test-Case "unverified dump (pg_restore --list fails) aborts before migrate" {
+        $r = Invoke-Deploy @{ FAKE_RESTORE_LIST_EXIT = "1" } @()
+        Assert ($r.Code -ne 0) "should fail: $($r.Out)"
+        Assert ($r.Out -match "pg_restore --list failed|dump not verified") "reason: $($r.Out)"
+        Assert (@($r.Calls | Where-Object { $_ -match 'pg_dump' }).Count -eq 1) "dumped"
+        Assert (@($r.Calls | Where-Object { $_ -match 'run --rm migrate' }).Count -eq 0) "migrate never ran"
+        Assert (-not $r.LockLeft) "released"
     }
 
     Test-Case "up hangs: compose killed, Created containers started db/redis first under the lock, job passes with a warning" {
