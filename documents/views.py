@@ -848,6 +848,11 @@ class DocumentTypeViewSet(viewsets.ModelViewSet):
                 filename = f"{stem}_{target_student.username}{ext}"
 
         content_type, _ = mimetypes.guess_type(filename)
+        name_l = (filename or "").lower()
+        if name_l.endswith(".docx"):
+            content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        elif name_l.endswith(".pdf"):
+            content_type = "application/pdf"
         response = HttpResponse(
             raw, content_type=content_type or "application/octet-stream"
         )
