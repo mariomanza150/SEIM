@@ -1,9 +1,22 @@
+# Minimum / shared-host production Compose.
+# Compose-native mem_limit values target ~3–4 GiB for SEIM on a host whose
+# Docker Desktop is capped at ~12 GiB total (see docs/docker_memory_budget.md).
+# Swarm-style deploy.resources remain for swarm users; mem_limit applies to Compose.
+# ClamAV stays optional (--profile clamav) and is not enabled here.
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   # PostgreSQL Database
   db:
-    image: postgres:15-alpine
+    image: postgres:15.20-alpine
     container_name: seim-db-prod
     restart: unless-stopped
+    logging: *default-logging
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-seim}
       POSTGRES_USER: ${POSTGRES_USER:-seimuser}
@@ -21,18 +34,22 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+    # Compose-native caps (deploy.resources ignored outside Swarm).
+    mem_limit: ${DB_MEM_LIMIT:-512m}
+    mem_reservation: ${DB_MEM_RESERVATION:-256m}
     deploy:
       resources:
         limits:
-          memory: 1G
-        reservations:
           memory: 512M
+        reservations:
+          memory: 256M
 
   # Redis Cache & Message Broker
   redis:
-    image: redis:7.2-alpine
+    image: redis:7.2.17-alpine
     container_name: seim-redis-prod
     restart: unless-stopped
+    logging: *default-logging
     command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
     volumes:
       - redis_data:/data
@@ -43,12 +60,14 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    mem_limit: ${REDIS_MEM_LIMIT:-160m}
+    mem_reservation: ${REDIS_MEM_RESERVATION:-64m}
     deploy:
       resources:
         limits:
-          memory: 512M
+          memory: 160M
         reservations:
-          memory: 256M
+          memory: 64M
 
   # ClamAV Virus Scanner (optional — omitted from base AWS profiles to save ~1.2–1.5 GB RAM).
   # Enable with: docker compose -f docker-compose.prod.yml --profile clamav up -d
@@ -56,6 +75,7 @@ services:
     image: clamav/clamav:1.0-alpine
     container_name: seim-clamav-prod
     restart: unless-stopped
+    logging: *default-logging
     profiles:
       - clamav
     volumes:
@@ -67,6 +87,9 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
+    # Optional profile only — excluded from the 3–4 GiB SEIM budget when disabled.
+    mem_limit: ${CLAMAV_MEM_LIMIT:-1g}
+    mem_reservation: ${CLAMAV_MEM_RESERVATION:-512m}
     deploy:
       resources:
         limits:
@@ -81,6 +104,7 @@ services:
       dockerfile: Dockerfile.prod
     container_name: seim-web-prod
     restart: unless-stopped
+    logging: *default-logging
     # Single shell script so gunicorn receives all flags (multiline sh -c drops --bind et al.).
     command:
       - sh
@@ -148,12 +172,20 @@ services:
       - aws_secret_access_key
       - email_host_user
       - email_host_password
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health/live/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    mem_limit: ${WEB_MEM_LIMIT:-768m}
+    mem_reservation: ${WEB_MEM_RESERVATION:-384m}
     deploy:
       resources:
         limits:
-          memory: 2G
+          memory: 768M
         reservations:
-          memory: 1G
+          memory: 384M
       replicas: ${WEB_REPLICAS:-1}
 
   # Celery Worker
@@ -163,6 +195,7 @@ services:
       dockerfile: Dockerfile.prod
     container_name: seim-celery-prod
     restart: unless-stopped
+    logging: *default-logging
     command: celery -A seim worker --loglevel=info --concurrency=${CELERY_CONCURRENCY:-4}
     volumes:
       - media_volume:/app/media
@@ -203,12 +236,14 @@ services:
       - redis_password
       - aws_access_key_id
       - aws_secret_access_key
+    mem_limit: ${CELERY_MEM_LIMIT:-512m}
+    mem_reservation: ${CELERY_MEM_RESERVATION:-256m}
     deploy:
       resources:
         limits:
-          memory: 1G
-        reservations:
           memory: 512M
+        reservations:
+          memory: 256M
       replicas: ${CELERY_REPLICAS:-1}
 
   # Celery Beat Scheduler
@@ -218,6 +253,7 @@ services:
       dockerfile: Dockerfile.prod
     container_name: seim-celery-beat-prod
     restart: unless-stopped
+    logging: *default-logging
     command: celery -A seim beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler
     volumes:
       - logs_volume:/var/log/seim
@@ -246,18 +282,21 @@ services:
       - django_secret_key
       - db_password
       - redis_password
+    mem_limit: ${CELERY_BEAT_MEM_LIMIT:-256m}
+    mem_reservation: ${CELERY_BEAT_MEM_RESERVATION:-128m}
     deploy:
       resources:
         limits:
-          memory: 512M
-        reservations:
           memory: 256M
+        reservations:
+          memory: 128M
 
   # Nginx Reverse Proxy
   nginx:
-    image: nginx:1.25-alpine
+    image: nginx:1.25.5-alpine
     container_name: seim-nginx-prod
     restart: unless-stopped
+    logging: *default-logging
     ports:
       - "80:80"
       - "443:443"
@@ -271,14 +310,18 @@ services:
     networks:
       - seim-network
     depends_on:
-      - web
-      - toefl
+      web:
+        condition: service_healthy
+      toefl:
+        condition: service_started
+    mem_limit: ${NGINX_MEM_LIMIT:-128m}
+    mem_reservation: ${NGINX_MEM_RESERVATION:-64m}
     deploy:
       resources:
         limits:
-          memory: 512M
+          memory: 128M
         reservations:
-          memory: 256M
+          memory: 64M
 
   toefl:
     build:
@@ -286,6 +329,7 @@ services:
       dockerfile: Dockerfile
     container_name: seim-toefl-prod
     restart: unless-stopped
+    logging: *default-logging
     volumes:
       - toefl_sessions:/app/data/sessions
     networks:
@@ -297,18 +341,21 @@ services:
       - ADMIN_PASSWORD=${TOEFL_ADMIN_PASSWORD:-}
       - PUBLIC_BASE_URL=${TOEFL_PUBLIC_BASE_URL}
       - APPLICATION_ROOT=${TOEFL_APPLICATION_ROOT:-/toefl}
+    mem_limit: ${TOEFL_MEM_LIMIT:-256m}
+    mem_reservation: ${TOEFL_MEM_RESERVATION:-64m}
     deploy:
       resources:
         limits:
-          memory: 512M
+          memory: 256M
         reservations:
-          memory: 128M
+          memory: 64M
 
   # Log Aggregation (Optional)
   fluentd:
     image: fluent/fluentd:v1.16-debian-1
     container_name: seim-fluentd-prod
     restart: unless-stopped
+    logging: *default-logging
     volumes:
       - ./fluentd/fluent.conf:/fluentd/etc/fluent.conf:ro
       - logs_volume:/var/log
@@ -316,12 +363,14 @@ services:
       - seim-network
     environment:
       - FLUENTD_CONF=fluent.conf
+    mem_limit: ${FLUENTD_MEM_LIMIT:-128m}
+    mem_reservation: ${FLUENTD_MEM_RESERVATION:-64m}
     deploy:
       resources:
         limits:
-          memory: 256M
-        reservations:
           memory: 128M
+        reservations:
+          memory: 64M
 
 volumes:
   postgres_data:
