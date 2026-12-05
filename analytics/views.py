@@ -327,6 +327,18 @@ class DashboardConfigViewSet(viewsets.ModelViewSet):
     serializer_class = DashboardConfigSerializer
     permission_classes = [IsAuthenticated, IsCoordinatorOrAdmin]
 
+    def get_queryset(self):
+        # Layout JSON is per-user; never expose another coordinator/admin's config.
+        return DashboardConfig.objects.filter(user=self.request.user).order_by(
+            "-updated_at"
+        )
+
+    def perform_create(self, serializer):
+        serializer.save(user=self.request.user)
+
+    def perform_update(self, serializer):
+        serializer.save(user=self.request.user)
+
     @cache_api_response(timeout=600)
     def list(self, request, *args, **kwargs):
         return super().list(request, *args, **kwargs)
