@@ -360,6 +360,11 @@ class DocumentCommentSerializer(serializers.ModelSerializer):
     def get_author_name(self, obj):
         return _user_display_name(obj.author)
 
+    def update(self, instance, validated_data):
+        # Comments cannot be moved onto another document after create.
+        validated_data.pop("document", None)
+        return super().update(instance, validated_data)
+
     def create(self, validated_data):
         req = self.context.get("request")
         if req is not None:
@@ -418,6 +423,9 @@ class DocumentSerializer(serializers.ModelSerializer):
             "can_view_version_history",
         ]
         read_only_fields = [
+            "id",
+            "application",
+            "type",
             "uploaded_by",
             "uploaded_by_name",
             "validated_at",
@@ -427,6 +435,8 @@ class DocumentSerializer(serializers.ModelSerializer):
             "version_history",
             "can_view_version_history",
             "supersedes",
+            "created_at",
+            "updated_at",
         ]
 
     def get_uploaded_by_name(self, obj):
@@ -527,6 +537,14 @@ class DocumentSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         user = self.context["request"].user
+        # Ownership and type are immutable after upload; only file replace is allowed
+        # via DocumentService (staff validation uses dedicated actions).
+        validated_data.pop("application", None)
+        validated_data.pop("type", None)
+        validated_data.pop("uploaded_by", None)
+        validated_data.pop("is_valid", None)
+        validated_data.pop("validated_at", None)
+        validated_data.pop("supersedes", None)
         if "file" in validated_data:
             try:
                 return DocumentService.replace_document(
@@ -536,7 +554,16 @@ class DocumentSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({"file": str(exc)}) from exc
 
         # Non-file updates (staff fields should go through dedicated actions)
-        return super().update(instance, validated_data)
+        if validated_data:
+            raise serializers.ValidationError(
+                {
+                    "detail": (
+                        "Only file replacement is supported on this endpoint; "
+                        "use staff validation actions for review fields."
+                    )
+                }
+            )
+        return instance
 
 
 class ExchangeAgreementDocumentSerializer(serializers.ModelSerializer):
