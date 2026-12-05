@@ -13,12 +13,16 @@ import environ
 from core.branding import DEFAULT_INSTITUTION, merge_institution_config
 from core.static_headers import whitenoise_add_headers
 
+from .secret_files import load_secret_file_env
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
 # Initialise environment variables
 env = environ.Env()
 environ.Env.read_env(os.path.join(BASE_DIR, ".env"))
+# Docker Compose secrets expose paths via *_FILE; hydrate before env("SECRET_KEY").
+load_secret_file_env()
 
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = env("SECRET_KEY")
