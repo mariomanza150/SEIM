@@ -400,6 +400,7 @@ import SearchableSelect from '@/components/SearchableSelect.vue'
 import BirthPlaceFields from '@/components/BirthPlaceFields.vue'
 import { findScale, gradeScaleBounds, gradeScalePolicy } from '@/utils/gradeScale'
 import { spokenLanguageSelectOptions } from '@/utils/spokenLanguageOptions'
+import { toDateOnlyString } from '@/utils/formatters'
 import PageHeader from '@/components/PageHeader.vue'
 import PageBreadcrumb from '@/components/PageBreadcrumb.vue'
 import PageStateShell from '@/components/State/PageStateShell.vue'
@@ -610,8 +611,7 @@ function idOf(value) {
 }
 
 function dateOf(value) {
-  if (!value) return ''
-  return String(value).slice(0, 10)
+  return toDateOnlyString(value)
 }
 
 function errorMessage(data) {
@@ -627,7 +627,12 @@ async function fetchCatalog(path) {
   return catalogList(data)
 }
 
+let schoolsRequestSeq = 0
+let programsRequestSeq = 0
+
 async function fetchSchools(unidadId, clearSelection = true, { notifyError = true } = {}) {
+  const seq = ++schoolsRequestSeq
+  const parentId = String(unidadId || '')
   if (clearSelection) {
     form.value.school = ''
     form.value.home_academic_program = ''
@@ -635,17 +640,20 @@ async function fetchSchools(unidadId, clearSelection = true, { notifyError = tru
   }
   if (!unidadId) {
     catalogs.schools = []
+    if (seq === schoolsRequestSeq) schoolsLoading.value = false
     return
   }
   schoolsLoading.value = true
   try {
     const { data } = await api.get('/api/accounts/catalogs/schools/', { params: { unidad: unidadId } })
+    if (seq !== schoolsRequestSeq || String(form.value.unidad || '') !== parentId) return
     catalogs.schools = ensureSelected(
       catalogList(data),
       form.value.school,
       form.value.school_name,
     )
   } catch {
+    if (seq !== schoolsRequestSeq || String(form.value.unidad || '') !== parentId) return
     catalogs.schools = ensureSelected(
       catalogs.schools,
       form.value.school,
@@ -653,25 +661,30 @@ async function fetchSchools(unidadId, clearSelection = true, { notifyError = tru
     )
     if (notifyError) errorToast(t('profilePage.toastCatalogError'))
   } finally {
-    schoolsLoading.value = false
+    if (seq === schoolsRequestSeq) schoolsLoading.value = false
   }
 }
 
 async function fetchPrograms(schoolId, clearSelection = true, { notifyError = true } = {}) {
+  const seq = ++programsRequestSeq
+  const parentId = String(schoolId || '')
   if (clearSelection) form.value.home_academic_program = ''
   if (!schoolId) {
     catalogs.programs = []
+    if (seq === programsRequestSeq) programsLoading.value = false
     return
   }
   programsLoading.value = true
   try {
     const { data } = await api.get('/api/accounts/catalogs/programs/', { params: { school: schoolId } })
+    if (seq !== programsRequestSeq || String(form.value.school || '') !== parentId) return
     catalogs.programs = ensureSelected(
       catalogList(data),
       form.value.home_academic_program,
       form.value.home_academic_program_name,
     )
   } catch {
+    if (seq !== programsRequestSeq || String(form.value.school || '') !== parentId) return
     catalogs.programs = ensureSelected(
       catalogs.programs,
       form.value.home_academic_program,
@@ -679,7 +692,7 @@ async function fetchPrograms(schoolId, clearSelection = true, { notifyError = tr
     )
     if (notifyError) errorToast(t('profilePage.toastCatalogError'))
   } finally {
-    programsLoading.value = false
+    if (seq === programsRequestSeq) programsLoading.value = false
   }
 }
 
