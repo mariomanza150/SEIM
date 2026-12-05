@@ -356,21 +356,6 @@ try {
         if ($null -eq $buildExit) { throw "docker compose build timed out after ${buildTimeout}s" }
         if ($buildExit -ne 0) { throw "docker compose build failed (exit $buildExit)" }
 
-        if (-not $SkipSmoke) {
-            $smokeTimeout = Get-StepTimeout $SmokeTimeoutSec "image smoke test"
-            Write-Step "Smoke-testing $AppImage (empty Postgres -> migrate -> check --deploy -> /health/live/)"
-            $smokeScript = Join-Path $PSScriptRoot "smoke-local-prod-image.ps1"
-            $smokeProc = Start-Process -FilePath "pwsh" -ArgumentList @(
-                "-NoProfile", "-File", $smokeScript, "-Image", $AppImage, "-TimeoutSec", "$smokeTimeout"
-            ) -NoNewWindow -PassThru
-            $null = $smokeProc.Handle
-            if (-not $smokeProc.WaitForExit(($smokeTimeout + 30) * 1000)) {
-                & taskkill /T /F /PID $smokeProc.Id | Out-Host
-                throw "smoke test timed out after ${smokeTimeout}s"
-            }
-            if ($smokeProc.ExitCode -ne 0) { throw "smoke test failed (exit $($smokeProc.ExitCode))" }
-        }
-
         if (-not $SkipRegistryPush) {
             Write-Step "Pushing SHA tags to local registry $LocalRegistry"
             Publish-ImageTags -AppImage $AppImage -ToeflImage $ToeflImage
@@ -475,6 +460,29 @@ try {
     }
     if ($recovered) {
         Write-Host "::warning::docker compose up hung and was killed; the stack was started by the fallback and is healthy."
+    }
+
+    if (-not $SkipSmoke) {
+        # Post-up stack smoke: compose exec + HTTP only (no ephemeral containers on the runner).
+        $smokeTimeout = Get-StepTimeout $SmokeTimeoutSec "stack smoke test"
+        Write-Step "Smoke-testing running stack (compose exec check --deploy + health URLs)"
+        $smokeScript = Join-Path $PSScriptRoot "smoke-local-prod-image.ps1"
+        $smokeProc = Start-Process -FilePath "pwsh" -ArgumentList @(
+            "-NoProfile", "-File", $smokeScript,
+            "-Project", $ProjectName,
+            "-ComposeFile", $ComposeFile,
+            "-EnvFile", $EnvFile,
+            "-LiveUrl", $HealthUrl,
+            "-ReadyUrl", $FinalHealthUrl,
+            "-TimeoutSec", "$smokeTimeout"
+        ) -NoNewWindow -PassThru
+        $null = $smokeProc.Handle
+        if (-not $smokeProc.WaitForExit(($smokeTimeout + 30) * 1000)) {
+            & taskkill /T /F /PID $smokeProc.Id | Out-Host
+            throw "smoke test timed out after ${smokeTimeout}s"
+        }
+        if ($smokeProc.ExitCode -ne 0) { throw "smoke test failed (exit $($smokeProc.ExitCode))" }
+        Assert-LockHeld $heartbeat
     }
 
     Write-Step "Promoting $AppImage to last-good (local registry)"
