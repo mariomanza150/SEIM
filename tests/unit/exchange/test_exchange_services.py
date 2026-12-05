@@ -640,20 +640,24 @@ class TestApplicationService:
             assert timeline_event.description == "Application submitted."
 
     def test_transition_status_creates_timeline_event(self, test_data):
-        """Test that status transition creates timeline event."""
-        with patch("exchange.services.NotificationService.send_notification"):
+        """draft→submitted delegates to submit_application timeline events."""
+        with (
+            patch("exchange.services.NotificationService.send_notification"),
+            patch("exchange.services.NotificationService.broadcast_application_sync"),
+            patch.object(ApplicationService, "check_eligibility"),
+            patch.object(ApplicationService, "capture_eligibility_snapshot"),
+        ):
             ApplicationService.transition_status(
                 test_data["application"], test_data["user"], "submitted"
             )
 
-            # Check that timeline event was created
             timeline_event = TimelineEvent.objects.filter(
-                application=test_data["application"], event_type="status_submitted"
+                application=test_data["application"], event_type="submitted"
             ).first()
 
             assert timeline_event is not None
             assert timeline_event.created_by == test_data["user"]
-            assert timeline_event.description == "Status changed to submitted."
+            assert timeline_event.description == "Application submitted."
 
     def test_withdraw_application_creates_timeline_event(self, test_data):
         """Test that withdrawing application creates timeline event."""
@@ -693,24 +697,24 @@ class TestApplicationService:
             )  # Second argument is notification title
 
     def test_notification_sent_on_status_change(self, test_data):
-        """Test that notification is sent on status change."""
-        with patch(
-            "exchange.services.NotificationService.send_notification"
-        ) as mock_notify:
+        """draft→submitted uses submit_application notification copy."""
+        with (
+            patch(
+                "exchange.services.NotificationService.send_notification"
+            ) as mock_notify,
+            patch("exchange.services.NotificationService.broadcast_application_sync"),
+            patch.object(ApplicationService, "check_eligibility"),
+            patch.object(ApplicationService, "capture_eligibility_snapshot"),
+        ):
             ApplicationService.transition_status(
                 test_data["application"], test_data["user"], "submitted"
             )
 
             mock_notify.assert_called_once()
             call_args = mock_notify.call_args
-            assert (
-                call_args[0][0] == test_data["application"].student
-            )  # First argument is student
-            assert (
-                call_args[0][1] == "Application Status Update"
-            )  # Second argument is notification title
-            assert "status has changed to Submitted." in call_args[0][2]
-            assert "under_review" not in call_args[0][2]
+            assert call_args[0][0] == test_data["application"].student
+            assert call_args[0][1] == "Application Submitted"
+            assert "submitted successfully" in call_args[0][2].lower()
 
     def test_transaction_rollback_on_error(self, test_data):
         """Test that transaction rolls back on error."""
