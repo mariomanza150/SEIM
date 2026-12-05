@@ -14,6 +14,7 @@ Deploy SEIM (Student Exchange Information Manager) on AWS for university workloa
 - [Minimum — `docker-compose.prod.yml`](#minimum--docker-composeprodyml)
 - [Recommended (split tier)](#recommended-split-tier)
 - [Database backups to S3](#database-backups-to-s3)
+- [Database restore runbook](restore_runbook.md)
 - [Docker memory budget (shared host)](docker_memory_budget.md)
 - [Environment templates](#environment-templates)
 - [Monitoring and operations](#monitoring-and-operations)
@@ -250,10 +251,11 @@ Manual run:
 SKIP_RETENTION=1 /opt/seim/scripts/backup_db_s3.sh
 ```
 
-**Restore (custom format):**
+**Restore (custom format):** follow the full operator procedure in **[restore_runbook.md](restore_runbook.md)** (verify with `pg_restore --list`, quiesce writers, restore, migrate, smoke). Short form:
 
 ```bash
 aws s3 cp s3://your-seim-backup-bucket/db_backups/seim_YYYYMMDDTHHMMSSZ.dump ./restore.dump
+docker exec -i seim-postgres-lean pg_restore --list - < restore.dump | head
 docker exec -i seim-postgres-lean pg_restore -U seimuser -d seim --clean --if-exists < restore.dump
 ```
 
