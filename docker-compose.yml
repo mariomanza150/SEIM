@@ -8,7 +8,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
-      - "5434:5432"  # Use port 5434 to avoid conflict with bmad-postgres
+      - "127.0.0.1:5434:5432"  # Loopback only; avoid exposing weak default creds on LAN
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U seimuser -d seim"]
       interval: 10s
@@ -20,7 +20,7 @@ services:
     image: redis:7.2-alpine
     container_name: seim-redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"  # Loopback only
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
