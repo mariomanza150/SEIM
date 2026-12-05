@@ -43,8 +43,10 @@ def test_prod_and_local_prod_have_compose_native_mem_limits():
         text = (ROOT / name).read_text(encoding="utf-8")
         assert "mem_limit:" in text
         # Steady-state defaults should stay inside the shared-host ~3–4 GiB envelope.
-        assert "WEB_MEM_LIMIT:-768m" in text or "WEB_MEM_LIMIT:-768M" in text or (
-            "mem_limit: ${WEB_MEM_LIMIT:-768m}" in text
+        assert (
+            "WEB_MEM_LIMIT:-768m" in text
+            or "WEB_MEM_LIMIT:-768M" in text
+            or ("mem_limit: ${WEB_MEM_LIMIT:-768m}" in text)
         )
 
 
