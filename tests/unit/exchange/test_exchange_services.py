@@ -470,15 +470,63 @@ class TestApplicationService:
 
     def test_transition_status_success(self, test_data):
         """Test successful status transition."""
-        with patch(
-            "exchange.services.NotificationService.send_notification"
-        ) as mock_notify:
+        with (
+            patch(
+                "exchange.services.NotificationService.send_notification"
+            ) as mock_notify,
+            patch("exchange.services.NotificationService.broadcast_application_sync"),
+            patch.object(ApplicationService, "check_eligibility"),
+            patch.object(ApplicationService, "capture_eligibility_snapshot"),
+        ):
             result = ApplicationService.transition_status(
                 test_data["application"], test_data["user"], "submitted"
             )
 
             assert result.status == test_data["submitted_status"]
             assert mock_notify.called
+
+    def test_transition_to_submitted_respects_waitlist_capacity(self, test_data):
+        """PATCH/transition draft→submitted must not bypass waitlist capacity rules."""
+        waitlist_status, _ = ApplicationStatus.objects.get_or_create(
+            name="waitlist", defaults={"order": 15}
+        )
+        from accounts.models import Profile, Role
+
+        other = User.objects.create(
+            username="capacity_other",
+            email="capacity_other@example.com",
+            password="testpass123",
+        )
+        student_role, _ = Role.objects.get_or_create(name="student")
+        other.roles.add(student_role)
+        Profile.objects.update_or_create(
+            user=other, defaults={"gpa": 3.5, "language": "English"}
+        )
+        Profile.objects.update_or_create(
+            user=test_data["user"], defaults={"gpa": 3.5, "language": "English"}
+        )
+        test_data["program"].enrollment_capacity = 1
+        test_data["program"].waitlist_when_full = True
+        test_data["program"].save(
+            update_fields=["enrollment_capacity", "waitlist_when_full"]
+        )
+        Application.objects.create(
+            student=other,
+            program=test_data["program"],
+            status=test_data["submitted_status"],
+        )
+        with (
+            patch("exchange.services.NotificationService.send_notification"),
+            patch("exchange.services.NotificationService.broadcast_application_sync"),
+            patch.object(ApplicationService, "check_eligibility"),
+            patch.object(ApplicationService, "capture_eligibility_snapshot"),
+        ):
+            result = ApplicationService.transition_status(
+                test_data["application"], test_data["user"], "submitted"
+            )
+        result.refresh_from_db()
+        assert result.status == waitlist_status
+        assert result.submitted_at is not None
 
     def test_transition_status_permission_denied(self, test_data):
         """Test status transition with permission denied."""
