@@ -14,6 +14,7 @@ Deploy SEIM (Student Exchange Information Manager) on AWS for university workloa
 - [Minimum — `docker-compose.prod.yml`](#minimum--docker-composeprodyml)
 - [Recommended (split tier)](#recommended-split-tier)
 - [Database backups to S3](#database-backups-to-s3)
+- [Docker memory budget (shared host)](docker_memory_budget.md)
 - [Environment templates](#environment-templates)
 - [Monitoring and operations](#monitoring-and-operations)
 - [Troubleshooting](#troubleshooting)
