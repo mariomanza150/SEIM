@@ -430,6 +430,23 @@ CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
 CELERY_TIMEZONE = "UTC"
+# Retry broker connect on worker/beat startup (Compose/stack restarts; Celery 6+).
+# Backoff is built-in; max_retries bounds wait (~tens of seconds with default timeout).
+CELERY_BROKER_CONNECTION_RETRY = True
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+CELERY_BROKER_CONNECTION_MAX_RETRIES = env.int(
+    "CELERY_BROKER_CONNECTION_MAX_RETRIES", default=30
+)
+CELERY_BROKER_CONNECTION_TIMEOUT = env.float(
+    "CELERY_BROKER_CONNECTION_TIMEOUT", default=5.0
+)
+CELERY_BROKER_TRANSPORT_OPTIONS = {
+    "socket_connect_timeout": env.int(
+        "CELERY_BROKER_SOCKET_CONNECT_TIMEOUT", default=5
+    ),
+    "socket_timeout": env.int("CELERY_BROKER_SOCKET_TIMEOUT", default=5),
+    "retry_on_timeout": True,
+}
 
 # Security Settings
 SECURE_BROWSER_XSS_FILTER = True

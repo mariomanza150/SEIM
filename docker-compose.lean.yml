@@ -174,12 +174,17 @@ services:
     env_file:
       - path: .env.lean
         required: false
-    command: >
-      celery -A seim worker
-      --beat
-      --loglevel=info
-      --concurrency=${CELERY_CONCURRENCY:-2}
-      --scheduler django_celery_beat.schedulers:DatabaseScheduler
+    command:
+      - bash
+      - -c
+      - |
+          set -e
+          /app/scripts/wait-for-redis.sh
+          exec celery -A seim worker \
+            --beat \
+            --loglevel=info \
+            --concurrency=${CELERY_CONCURRENCY:-2} \
+            --scheduler django_celery_beat.schedulers:DatabaseScheduler
     volumes:
       - logs_lean_volume:/var/log/seim
     networks:
