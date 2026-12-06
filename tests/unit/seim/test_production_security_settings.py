@@ -7,8 +7,8 @@ import re
 from pathlib import Path
 
 from django.conf import settings
-from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.middleware.security import SecurityMiddleware
+from django.test import RequestFactory, SimpleTestCase, override_settings
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 PRODUCTION_SETTINGS = REPO_ROOT / "seim" / "settings" / "production.py"
