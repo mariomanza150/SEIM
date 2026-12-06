@@ -526,6 +526,34 @@ class TestApplicationService:
             is False
         )
 
+    def test_can_submit_blocked_by_nominated_or_approved(self):
+        """Nominated/approved apps must block another submit for the same program."""
+        nominated, _ = ApplicationStatus.objects.get_or_create(
+            name="nominated", defaults={"order": 25}
+        )
+        approved, _ = ApplicationStatus.objects.get_or_create(
+            name="approved", defaults={"order": 30}
+        )
+        Application.objects.create(
+            student=self.student,
+            program=self.program,
+            status=nominated,
+        )
+        assert (
+            ApplicationService.can_submit_application(self.student, self.program)
+            is False
+        )
+        Application.objects.filter(student=self.student, program=self.program).delete()
+        Application.objects.create(
+            student=self.student,
+            program=self.program,
+            status=approved,
+        )
+        assert (
+            ApplicationService.can_submit_application(self.student, self.program)
+            is False
+        )
+
     def test_can_withdraw_application(self):
         """Test application withdrawal validation."""
         application = Application.objects.create(
