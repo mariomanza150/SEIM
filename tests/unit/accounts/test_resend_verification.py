@@ -65,27 +65,34 @@ class TestResendVerificationAPI(APITestCase):
         other = self.client.post(self.url, {"email": email_b}, format="json")
         self.assertEqual(other.status_code, status.HTTP_200_OK)
 
-    def test_already_verified_does_not_block_other_email(self):
+    def test_already_verified_matches_unknown_email_response(self):
+        """Verified addresses must not leak via a distinct 400 body/status."""
         verified = f"verified_{self.uid}@example.com"
+        unknown = f"unknown_{self.uid}@example.com"
         unverified = f"unverified_{self.uid}@example.com"
         TestUtils.create_test_user(email=verified, is_email_verified=True)
         TestUtils.create_test_user(email=unverified, is_email_verified=False)
 
-        bad = self.client.post(self.url, {"email": verified}, format="json")
-        self.assertEqual(bad.status_code, status.HTTP_400_BAD_REQUEST)
+        verified_resp = self.client.post(self.url, {"email": verified}, format="json")
+        unknown_resp = self.client.post(self.url, {"email": unknown}, format="json")
+        self.assertEqual(verified_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(unknown_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            verified_resp.data.get("message"), unknown_resp.data.get("message")
+        )
 
         ok = self.client.post(self.url, {"email": unverified}, format="json")
         self.assertEqual(ok.status_code, status.HTTP_200_OK)
 
-    def test_already_verified_twice_still_400_not_429(self):
+    def test_already_verified_twice_still_200_not_429(self):
         email = f"verified_{self.uid}@example.com"
         TestUtils.create_test_user(email=email, is_email_verified=True)
 
         first = self.client.post(self.url, {"email": email}, format="json")
         second = self.client.post(self.url, {"email": email}, format="json")
 
-        self.assertEqual(first.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(second.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        self.assertEqual(second.status_code, status.HTTP_200_OK)
 
     def test_mark_helper_is_used_by_cooldown(self):
         email = f"helper_{self.uid}@example.com"
