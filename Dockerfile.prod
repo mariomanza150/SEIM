@@ -95,8 +95,8 @@ RUN mkdir -p /var/log/seim /app/logs /app/staticfiles /app/media && \
     chown -R seim:seim /app /var/log/seim
 
 # Make scripts executable
-RUN chmod +x /app/scripts/wait-for-db.sh /app/scripts/local-prod-web-entry.sh && \
-    sed -i 's/\r$//' /app/scripts/local-prod-web-entry.sh /app/scripts/wait_for_db_tcp.py
+RUN chmod +x /app/scripts/wait-for-db.sh /app/scripts/wait-for-redis.sh /app/scripts/local-prod-web-entry.sh && \
+    sed -i 's/\r$//' /app/scripts/local-prod-web-entry.sh /app/scripts/wait_for_db_tcp.py /app/scripts/wait-for-redis.sh
 
 # Switch to non-root user
 USER seim

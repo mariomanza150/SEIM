@@ -59,7 +59,7 @@ services:
 
   celery:
     build: .
-    command: bash -c "/app/scripts/wait-for-db.sh && celery -A seim worker --loglevel=info"
+    command: bash -c "/app/scripts/wait-for-db.sh && /app/scripts/wait-for-redis.sh && celery -A seim worker --loglevel=info"
     volumes:
       - .:/app
     env_file:
@@ -72,7 +72,7 @@ services:
 
   celery-beat:
     build: .
-    command: bash -c "/app/scripts/wait-for-db.sh && celery -A seim beat --loglevel=info"
+    command: bash -c "/app/scripts/wait-for-db.sh && /app/scripts/wait-for-redis.sh && celery -A seim beat --loglevel=info"
     volumes:
       - .:/app
     env_file:

@@ -125,7 +125,13 @@ DATABASES = {
         _docker_compose_postgres_service_to_localhost(env("DATABASE_URL"))
     )
 }
+# Persistent connections with health checks: recycle after CONN_MAX_AGE, and
+# drop stale sockets (e.g. Postgres restart) before reuse instead of raising
+# OperationalError: server closed the connection unexpectedly.
 DATABASES["default"]["CONN_MAX_AGE"] = env.int("CONN_MAX_AGE", default=60)
+DATABASES["default"]["CONN_HEALTH_CHECKS"] = env.bool(
+    "CONN_HEALTH_CHECKS", default=True
+)
 
 # Redis/Celery config
 REDIS_URL = _docker_compose_redis_host_to_localhost(env("REDIS_URL"))
