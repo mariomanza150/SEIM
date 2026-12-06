@@ -51,12 +51,14 @@ services:
     restart: unless-stopped
     logging: *default-logging
     command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
     volumes:
       - redis_data:/data
     networks:
       - seim-network
     healthcheck:
-      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -196,7 +198,7 @@ services:
     container_name: seim-celery-prod
     restart: unless-stopped
     logging: *default-logging
-    command: celery -A seim worker --loglevel=info --concurrency=${CELERY_CONCURRENCY:-4}
+    command: bash -c "/app/scripts/wait-for-redis.sh && celery -A seim worker --loglevel=info --concurrency=${CELERY_CONCURRENCY:-4}"
     volumes:
       - media_volume:/app/media
       - logs_volume:/var/log/seim
@@ -254,7 +256,7 @@ services:
     container_name: seim-celery-beat-prod
     restart: unless-stopped
     logging: *default-logging
-    command: celery -A seim beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+    command: bash -c "/app/scripts/wait-for-redis.sh && celery -A seim beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler"
     volumes:
       - logs_volume:/var/log/seim
     networks:
