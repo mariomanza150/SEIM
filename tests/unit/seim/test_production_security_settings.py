@@ -54,7 +54,7 @@ class TestProductionSecuritySettingDefaults(SimpleTestCase):
         self.assertRegex(
             source,
             re.compile(
-                r'SECURE_HSTS_INCLUDE_SUBDOMAINS\s*=\s*env\.bool\(\s*'
+                r"SECURE_HSTS_INCLUDE_SUBDOMAINS\s*=\s*env\.bool\(\s*"
                 r'"SECURE_HSTS_INCLUDE_SUBDOMAINS"\s*,\s*default=True\s*\)',
                 re.DOTALL,
             ),
