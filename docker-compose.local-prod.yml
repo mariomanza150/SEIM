@@ -199,7 +199,7 @@ services:
       - .env.local-prod
     restart: unless-stopped
     logging: *default-logging
-    command: celery -A seim worker --loglevel=info --concurrency=2
+    command: bash -c "/app/scripts/wait-for-redis.sh && celery -A seim worker --loglevel=info --concurrency=2"
     volumes:
       - media_prod_volume:/app/media
       - logs_prod_volume:/app/logs
@@ -253,7 +253,7 @@ services:
       - .env.local-prod
     restart: unless-stopped
     logging: *default-logging
-    command: celery -A seim beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+    command: bash -c "/app/scripts/wait-for-redis.sh && celery -A seim beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler"
     volumes:
       - logs_prod_volume:/app/logs
     networks:
