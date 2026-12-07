@@ -514,7 +514,7 @@ jobs:
           REDIS_URL: redis://localhost:6379/0
         run: |
           python manage.py runserver 0.0.0.0:8000 &
-          sleep 10
+          timeout 60 bash -c 'until curl -fsS http://localhost:8000/health/ >/dev/null; do sleep 2; done'
 
       - name: Locust
         run: |
