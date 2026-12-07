@@ -18,7 +18,7 @@
     "bootstrap": "^5.3.9",
     "bootstrap-icons": "^1.13.2",
     "bpmn-js": "^18.31.0",
-    "bpmn-js-properties-panel": "^5.65.2",
+    "bpmn-js-properties-panel": "^5.65.4",
     "html2canvas": "^1.4.1",
     "pinia": "^4.1.0",
     "vue": "^3.5.46",
