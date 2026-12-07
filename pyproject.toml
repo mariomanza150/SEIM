@@ -157,7 +157,7 @@ test = [
     "pytest-base-url==2.1.0",
     "pytest-html==4.1.1",
     "pixelmatch==0.3.0",
-    "axe-playwright-python==0.1.3",
+    "axe-playwright-python==0.1.9",
     # Migration safety (aligned with [dev]; CI migration job)
     "django-migration-linter==5.2.0",
 ]
