@@ -83,9 +83,10 @@ COPY . .
 # Copy Vue.js build from frontend-builder stage
 COPY --from=frontend-builder /app/frontend-vue/dist /app/frontend-vue/dist
 
-# Bake collected statics (including Vue dist) into the image. local-prod does not run
-# collectstatic at container start and must not mount a volume over /app/staticfiles.
-# Runtime compose/k8s must still set DJANGO_SETTINGS_MODULE.
+# Bake collected statics (including Vue dist) into the image as a baseline.
+# local-prod web entrypoint also runs collectstatic before gunicorn so a recreated
+# container cannot come up with an empty STATIC_ROOT. Do not mount a volume over
+# /app/staticfiles. Runtime compose/k8s must still set DJANGO_SETTINGS_MODULE.
 RUN DJANGO_SETTINGS_MODULE=seim.settings.test \
     SECRET_KEY=build-time-placeholder-not-for-runtime \
     DEBUG=false \
