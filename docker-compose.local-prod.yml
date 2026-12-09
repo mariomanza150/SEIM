@@ -113,8 +113,9 @@ services:
       - .env.local-prod
     restart: unless-stopped
     logging: *default-logging
-    # See scripts/local-prod-web-entry.sh — waits for Postgres TCP, then gunicorn.
-    # Migrations: ``migrate`` service. Statics: baked in Dockerfile.prod (do not mount over staticfiles).
+    # See scripts/local-prod-web-entry.sh — waits for Postgres TCP, collectstatic, then gunicorn.
+    # Migrations: ``migrate`` service. collectstatic runs on every start before gunicorn
+    # (WhiteNoise indexes STATIC_ROOT at worker start; do not mount a volume over staticfiles).
     command: ["bash", "/app/scripts/local-prod-web-entry.sh"]
     # Published ports avoid clashing with dev compose (``web`` uses host 8001). Use 8020/8021 for local-prod.
     ports:
@@ -359,7 +360,7 @@ volumes:
     driver: local
   redis_prod_data:
     driver: local
-  # staticfiles are baked into Dockerfile.prod; do not mount a volume over /app/staticfiles.
+  # staticfiles are filled by entrypoint collectstatic; do not mount a volume over /app/staticfiles.
   media_prod_volume:
     driver: local
   logs_prod_volume:
