@@ -162,10 +162,9 @@ services:
       - REDIS_URL=redis://:${REDIS_PASSWORD:-redis123}@redis:6379/0
       - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD:-redis123}@redis:6379/0
       - CELERY_RESULT_BACKEND=redis://:${REDIS_PASSWORD:-redis123}@redis:6379/0
+      # Plain HTTP on published ports; production defaults keep cookies/HSTS on.
+      # Health paths are also in SECURE_REDIRECT_EXEMPT if redirect is enabled later.
       - SECURE_SSL_REDIRECT=False
-      - SESSION_COOKIE_SECURE=False
-      - CSRF_COOKIE_SECURE=False
-      - SECURE_HSTS_SECONDS=0
       # TLS terminators (Cloudflare Tunnel / Tailscale Serve) proxy HTTP to this container.
       # Backend is plain HTTP on the published host ports — not https://.
       - USE_TLS_PROXY_HEADERS=1
