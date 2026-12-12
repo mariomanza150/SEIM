@@ -42,10 +42,9 @@ class TestDocumentApplicationReassignAcl:
             format="json",
         )
         self.document.refresh_from_db()
+        # Ownership fields are stripped on update; PATCH succeeds without moving the doc.
+        assert response.status_code == 200
         assert self.document.application_id == self.app_a.id
-        assert response.status_code in (200, 400)
-        if response.status_code == 200:
-            assert str(self.document.application_id) == str(self.app_a.id)
 
     def test_student_cannot_change_document_type_via_patch(self):
         other_type, _ = DocumentType.objects.get_or_create(name="acl_transcript")
@@ -56,8 +55,9 @@ class TestDocumentApplicationReassignAcl:
             format="json",
         )
         self.document.refresh_from_db()
+        # Type is immutable after upload; PATCH succeeds without changing it.
+        assert response.status_code == 200
         assert self.document.type_id == self.doc_type.id
-        assert response.status_code in (200, 400)
 
 
 @pytest.mark.django_db
