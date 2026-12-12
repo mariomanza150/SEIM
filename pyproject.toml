@@ -14,7 +14,7 @@ requires-python = ">=3.11"
 #   pip install -e ".[dev]"   # or .[test] / .[docs]
 dependencies = [
     # Core Django and DRF
-    "Django==5.2.17",
+    "Django==5.2.20",
     "sqlparse==0.6.1",
     "djangorestframework==3.18.3",
     "django-cors-headers==4.9.0",
