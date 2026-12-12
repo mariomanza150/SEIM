@@ -40,6 +40,9 @@ case "$*" in
     python3 -c 'import sys; sys.stdout.buffer.write(b"P"*1200)'
     exit 0;;
   *pg_restore*)
+    # Drain stdin so Start-Process -RedirectStandardInput does not hit Broken pipe
+    # when this fake exits without reading the dump bytes (CI flake).
+    cat >/dev/null 2>/dev/null || true
     # pg_restore treats "-" as a filename; stdin works only when no path is given.
     # Match a trailing " --list -" / " --list - " only (not "--list" itself).
     case " $* " in

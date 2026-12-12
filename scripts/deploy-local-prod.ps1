@@ -202,10 +202,26 @@ function Invoke-PreMigrateDbBackup([string]$Project, [string]$Compose, [string]$
         "exec", "-T", "db",
         "pg_restore", "--list"
     )
-    $verifyProc = Start-Process -FilePath "docker" -ArgumentList $verifyArgs -NoNewWindow -PassThru `
-        -RedirectStandardInput $outFile `
-        -RedirectStandardOutput $listOut `
-        -RedirectStandardError $listErr
+    # Retry Start-Process: RedirectStandardInput can throw Broken pipe if the child
+    # closes stdin early (seen under load in CI with the fake docker harness).
+    $verifyProc = $null
+    $verifyLaunchErr = $null
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        Remove-Item -Force $listOut, $listErr -ErrorAction SilentlyContinue
+        try {
+            $verifyProc = Start-Process -FilePath "docker" -ArgumentList $verifyArgs -NoNewWindow -PassThru `
+                -RedirectStandardInput $outFile `
+                -RedirectStandardOutput $listOut `
+                -RedirectStandardError $listErr
+            $verifyLaunchErr = $null
+            break
+        } catch {
+            $verifyLaunchErr = $_
+            if ($attempt -eq 3 -or ("$($_.Exception.Message)" -notmatch 'Broken pipe|pipe')) { throw }
+            Start-Sleep -Milliseconds (150 * $attempt)
+        }
+    }
+    if ($null -eq $verifyProc) { throw "pg_restore --list failed to start: $verifyLaunchErr" }
     $null = $verifyProc.Handle
     if (-not $verifyProc.WaitForExit($TimeoutSec * 1000)) {
         Write-Host "pg_restore --list did not finish in ${TimeoutSec}s; killing it" -ForegroundColor Red
