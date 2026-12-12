@@ -78,6 +78,23 @@ class ProgramFieldRequirementSerializer(serializers.ModelSerializer):
 
 
 class ProgramSerializer(serializers.ModelSerializer):
+    # Calendar dates (not instants): always YYYY-MM-DD, never UTC-midnight
+    # datetime strings. Clients in America/Mexico_City must treat these as
+    # civil dates without timezone conversion.
+    start_date = serializers.DateField(format="%Y-%m-%d", input_formats=["%Y-%m-%d"])
+    end_date = serializers.DateField(format="%Y-%m-%d", input_formats=["%Y-%m-%d"])
+    application_open_date = serializers.DateField(
+        format="%Y-%m-%d",
+        input_formats=["%Y-%m-%d"],
+        allow_null=True,
+        required=False,
+    )
+    application_deadline = serializers.DateField(
+        format="%Y-%m-%d",
+        input_formats=["%Y-%m-%d"],
+        allow_null=True,
+        required=False,
+    )
     application_window_open = serializers.SerializerMethodField()
     application_window_message = serializers.SerializerMethodField()
     coordinator_details = serializers.SerializerMethodField()

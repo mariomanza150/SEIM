@@ -90,5 +90,5 @@ jobs:
           - **Health:** http://localhost:8020/health/live/
           - **Compose project:** seim-localprod
           - **Trigger:** ${{ github.event_name }}
-          - **Migrate:** one-shot ``migrate`` Compose profile (after pg_dump, before app up)
+          - **Migrate:** one-shot ``migrate`` profile after verified pg_dump (size + ``pg_restore --list``), before app up
           "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8
