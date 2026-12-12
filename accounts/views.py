@@ -814,9 +814,7 @@ class ResendVerificationEmailView(APIView):
 
     permission_classes = []  # Allow unauthenticated
     throttle_classes = [BurstRateThrottle, ResendVerificationEmailThrottle]
-    GENERIC_ACK_MESSAGE = (
-        "If the email exists, a verification link has been sent."
-    )
+    GENERIC_ACK_MESSAGE = "If the email exists, a verification link has been sent."
 
     @extend_schema(
         summary="Resend verification email",
