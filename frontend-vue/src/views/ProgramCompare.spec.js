@@ -61,6 +61,46 @@ describe('ProgramCompare', () => {
     expect(wrapper.text()).toContain('New application')
   })
 
+  it('keeps date-only program dates on the same calendar day in negative offsets', async () => {
+    api.get.mockResolvedValue({
+      data: {
+        results: [
+          {
+            id: 1,
+            name: 'Alpha Program',
+            start_date: '2027-01-15',
+            end_date: '2027-06-01',
+            application_open_date: '2026-11-01',
+            application_deadline: '2026-12-15',
+          },
+          {
+            id: 2,
+            name: 'Beta Program',
+            start_date: '2027-02-01',
+            end_date: '2027-07-01',
+          },
+        ],
+        next: null,
+      },
+    })
+    const wrapper = mount(ProgramCompare, {
+      global: {
+        plugins: [i18n],
+        stubs: { RouterLink: { template: '<a><slot /></a>' } },
+      },
+    })
+    await flushPromises()
+    const boxes = wrapper.findAll('input[type="checkbox"]')
+    await boxes[0].setValue(true)
+    await boxes[1].setValue(true)
+    await flushPromises()
+    const mobile = wrapper.get('[data-testid="program-compare-mobile"]')
+    expect(mobile.text()).toMatch(/Jan/)
+    expect(mobile.text()).toMatch(/15/)
+    expect(mobile.text()).toMatch(/2027/)
+    expect(mobile.text()).not.toMatch(/Jan 14/)
+  })
+
   it('uses locale-aware loading spinner label before fetch completes', async () => {
     let resolveFetch
     api.get.mockImplementation(
