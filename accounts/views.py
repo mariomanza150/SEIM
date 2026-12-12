@@ -808,14 +808,23 @@ class ResendVerificationEmailView(APIView):
     Body: {"email": "user@example.com"}
 
     Rate limited to prevent abuse (1 request per 5 minutes per email).
+    Responses are intentionally identical for unknown, verified, unverified,
+    and cooldown cases so the endpoint cannot be used for account enumeration.
     """
 
     permission_classes = []  # Allow unauthenticated
     throttle_classes = [BurstRateThrottle, ResendVerificationEmailThrottle]
+    GENERIC_ACK_MESSAGE = (
+        "If the email exists, a verification link has been sent."
+    )
 
     @extend_schema(
         summary="Resend verification email",
-        description="Resend email verification link to user's email address",
+        description=(
+            "Resend email verification link. Always returns the same generic "
+            "200 acknowledgement whether the address is unknown, verified, "
+            "unverified, or within the per-email cooldown (cooldown skips send)."
+        ),
         request={
             "type": "object",
             "properties": {"email": {"type": "string", "format": "email"}},
@@ -824,13 +833,20 @@ class ResendVerificationEmailView(APIView):
         responses={
             200: {
                 "description": (
-                    "Generic acknowledgement (sent, unknown, or already verified)"
+                    "Generic acknowledgement (sent, skipped cooldown, "
+                    "unknown, or already verified)"
                 )
             },
             400: {"description": "Email field missing"},
-            429: {"description": "Too many requests"},
+            429: {"description": "IP burst throttle only"},
         },
     )
+    def _generic_ack(self):
+        return Response(
+            {"message": self.GENERIC_ACK_MESSAGE},
+            status=status.HTTP_200_OK,
+        )
+
     def post(self, request):
         email = request.data.get("email")
 
@@ -844,32 +860,16 @@ class ResendVerificationEmailView(APIView):
         try:
             user = User.objects.get(email=email)
         except User.DoesNotExist:
-            # Don't reveal if email exists (security)
-            return Response(
-                {"message": "If the email exists, a verification link has been sent."},
-                status=status.HTTP_200_OK,
-            )
+            return self._generic_ack()
 
         # Already verified: same generic 200 as unknown emails (no account enumeration).
         if user.is_email_verified:
-            return Response(
-                {"message": "If the email exists, a verification link has been sent."},
-                status=status.HTTP_200_OK,
-            )
+            return self._generic_ack()
 
-        allowed, retry_after = check_resend_verification_allowed(user.email)
+        allowed, _retry_after = check_resend_verification_allowed(user.email)
         if not allowed:
-            return Response(
-                {
-                    "detail": (
-                        "Too many verification emails. "
-                        f"Please try again in {retry_after} seconds."
-                    ),
-                    "code": "resend_verification_rate_limited",
-                },
-                status=status.HTTP_429_TOO_MANY_REQUESTS,
-                headers={"Retry-After": str(retry_after)},
-            )
+            # Silent cooldown: identical body/status; do not send another email.
+            return self._generic_ack()
 
         # Generate new token and send email
         from accounts.services import AccountService
@@ -878,7 +878,4 @@ class ResendVerificationEmailView(APIView):
         AccountService.send_verification_email(user, token, request=request)
         mark_resend_verification_sent(user.email)
 
-        return Response(
-            {"message": "Verification email sent successfully."},
-            status=status.HTTP_200_OK,
-        )
+        return self._generic_ack()
