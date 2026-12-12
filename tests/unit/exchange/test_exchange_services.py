@@ -528,6 +528,134 @@ class TestApplicationService:
         assert result.status == waitlist_status
         assert result.submitted_at is not None
 
+    def test_transition_draft_submitted_with_workflow_still_enforces_capacity(
+        self, test_data
+    ):
+        """Programs with a workflow must not early-return past capacity checks."""
+        from accounts.models import Profile, Role
+        from workflows.models import WorkflowDefinition, WorkflowVersion
+
+        bpmn = """<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  id="Definitions_1" targetNamespace="http://seim.local/bpmn">
+  <bpmn:process id="Process_1" isExecutable="true">
+    <bpmn:startEvent id="StartEvent_1" name="Start" />
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="StartEvent_1" targetRef="UserTask_1" />
+    <bpmn:userTask id="UserTask_1" name="submitted" />
+  </bpmn:process>
+</bpmn:definitions>
+"""
+        wf = WorkflowDefinition.objects.create(name="Cap WF", slug="cap-wf", is_active=True)
+        wv = WorkflowVersion.objects.create(
+            definition=wf,
+            version=1,
+            status=WorkflowVersion.Status.PUBLISHED,
+            bpmn_xml=bpmn,
+            created_by=test_data["user"],
+        )
+        other = User.objects.create(
+            username="wf_capacity_other",
+            email="wf_capacity_other@example.com",
+            password="testpass123",
+        )
+        student_role, _ = Role.objects.get_or_create(name="student")
+        other.roles.add(student_role)
+        Profile.objects.update_or_create(
+            user=other, defaults={"gpa": 3.5, "language": "English"}
+        )
+        Profile.objects.update_or_create(
+            user=test_data["user"], defaults={"gpa": 3.5, "language": "English"}
+        )
+        test_data["program"].workflow_version = wv
+        test_data["program"].enrollment_capacity = 1
+        test_data["program"].waitlist_when_full = False
+        test_data["program"].save(
+            update_fields=[
+                "workflow_version",
+                "enrollment_capacity",
+                "waitlist_when_full",
+            ]
+        )
+        Application.objects.create(
+            student=other,
+            program=test_data["program"],
+            status=test_data["submitted_status"],
+        )
+        with (
+            patch("exchange.services.NotificationService.send_notification"),
+            patch("exchange.services.NotificationService.broadcast_application_sync"),
+            patch.object(ApplicationService, "check_eligibility"),
+            patch.object(ApplicationService, "capture_eligibility_snapshot"),
+        ):
+            with pytest.raises(ValueError, match="enrollment capacity"):
+                ApplicationService.transition_status(
+                    test_data["application"], test_data["user"], "submitted"
+                )
+
+    def test_coordinator_non_draft_to_submitted_requires_host_destination(
+        self, test_data
+    ):
+        """Staff moving a non-draft app to submitted still needs host + eligibility."""
+        from accounts.models import Role
+
+        coordinator = User.objects.create(
+            username="coord_submit_host",
+            email="coord_submit_host@example.com",
+            password="testpass123",
+        )
+        coord_role, _ = Role.objects.get_or_create(name="coordinator")
+        coordinator.roles.add(coord_role)
+        under_review, _ = ApplicationStatus.objects.get_or_create(
+            name="under_review", defaults={"order": 3}
+        )
+        app = Application.objects.create(
+            student=test_data["user"],
+            program=test_data["program"],
+            status=under_review,
+        )
+        with (
+            patch("exchange.services.NotificationService.send_notification"),
+            patch("exchange.services.NotificationService.broadcast_application_sync"),
+            patch.object(ApplicationService, "check_eligibility"),
+            patch.object(ApplicationService, "capture_eligibility_snapshot"),
+        ):
+            with pytest.raises(ValueError, match="Host destination"):
+                ApplicationService.transition_status(app, coordinator, "submitted")
+
+    def test_submit_application_duplicate_check_uses_application_student(
+        self, test_data
+    ):
+        """Duplicate active-app check is against the student, not the submitting caller."""
+        from accounts.models import Profile, Role
+
+        coordinator = User.objects.create(
+            username="coord_dup_check",
+            email="coord_dup_check@example.com",
+            password="testpass123",
+        )
+        coord_role, _ = Role.objects.get_or_create(name="coordinator")
+        coordinator.roles.add(coord_role)
+        Profile.objects.update_or_create(
+            user=test_data["user"], defaults={"gpa": 3.5, "language": "English"}
+        )
+        Application.objects.create(
+            student=test_data["user"],
+            program=test_data["program"],
+            status=test_data["submitted_status"],
+        )
+        with (
+            patch("exchange.services.NotificationService.send_notification"),
+            patch("exchange.services.NotificationService.broadcast_application_sync"),
+            patch.object(ApplicationService, "check_eligibility"),
+            patch.object(ApplicationService, "capture_eligibility_snapshot"),
+        ):
+            with pytest.raises(ValueError, match="already have an active application"):
+                ApplicationService.submit_application(
+                    test_data["application"], coordinator
+                )
+
     def test_transition_status_permission_denied(self, test_data):
         """Test status transition with permission denied."""
         with pytest.raises(ValueError, match="You do not have permission"):
