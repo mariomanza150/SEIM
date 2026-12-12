@@ -93,24 +93,37 @@ const filteredOptions = computed(() => {
   return normalizedOptions.value.filter((option) => optionMatches(option, term))
 })
 
+function displayLabelForValue(value) {
+  const selected = normalizedOptions.value.find((option) => option.value === value)
+  if (selected) return selected.label
+  // Custom / free-text values (or encoded suggestions) show the raw name portion when possible.
+  if (props.allowCustom && value && String(value).includes('\u001f')) {
+    return String(value).split('\u001f')[0] || ''
+  }
+  return value || ''
+}
+
 watch(
   () => props.modelValue,
   (value) => {
-    const selected = normalizedOptions.value.find((option) => option.value === value)
     if (lastSelected.value && lastSelected.value.value !== value) lastSelected.value = null
-    if (selected) {
-      query.value = selected.label
-      return
-    }
-    // Custom / free-text values (or encoded suggestions) show the raw name portion when possible.
-    if (props.allowCustom && value && String(value).includes('\u001f')) {
-      query.value = String(value).split('\u001f')[0] || ''
-      return
-    }
-    query.value = value || ''
+    query.value = displayLabelForValue(value)
   },
   { immediate: true },
 )
+
+/**
+ * When options arrive after modelValue is already set, resolve the closed-input
+ * label without emitting a value change or clobbering an active search query.
+ */
+watch(normalizedOptions, () => {
+  if (!props.modelValue) return
+  if (isOpen.value) return
+  const selected = normalizedOptions.value.find((option) => option.value === props.modelValue)
+  if (!selected) return
+  if (query.value === selected.label) return
+  query.value = selected.label
+})
 
 watch(filteredOptions, () => {
   highlightedIndex.value = filteredOptions.value.length ? 0 : -1
