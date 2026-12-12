@@ -242,8 +242,11 @@ try {
         $memAt = $r.Out.IndexOf("Available memory")
         $dumpAt = $r.Out.IndexOf("Pre-migrate database backup")
         Assert ($memAt -ge 0 -and $dumpAt -gt $memAt) "memory before backup: mem=$memAt dump=$dumpAt"
-        $dbIdx = [Array]::FindIndex($r.Calls, { param($l) $l -match 'up -d --no-build --wait --wait-timeout 180 db redis' })
-        $dumpIdx = [Array]::FindIndex($r.Calls, { param($l) $l -match 'pg_dump' })
+        $dbIdx = -1; $dumpIdx = -1
+        for ($i = 0; $i -lt $r.Calls.Count; $i++) {
+            if ($dbIdx -lt 0 -and $r.Calls[$i] -match 'up -d --no-build --wait --wait-timeout 180 db redis') { $dbIdx = $i }
+            if ($dumpIdx -lt 0 -and $r.Calls[$i] -match 'pg_dump') { $dumpIdx = $i }
+        }
         Assert ($dbIdx -ge 0 -and $dumpIdx -gt $dbIdx) "db/redis docker call before pg_dump"
     }
 
@@ -251,8 +254,11 @@ try {
         $r = Invoke-Deploy @{ FAKE_WEB_PS_IDS = "oldweb111"; FAKE_WEB_OLD_ID = "oldweb111"; FAKE_WEB_NEW_ID = "newweb222"; FAKE_CELERY_PS_IDS = "" } @() -WithRollout
         Assert ($r.Code -eq 0) "exit $($r.Code): $($r.Out)"
         Assert (@($r.Calls | Where-Object { $_ -match '--scale web=' }).Count -ge 1) "web scaled"
-        $caddyIdx = [Array]::FindIndex($r.Calls, { param($l) $l -match 'up -d --no-build --remove-orphans --wait.* caddy' })
-        $stopIdx = [Array]::FindIndex($r.Calls, { param($l) $l -match '^docker stop oldweb111' })
+        $caddyIdx = -1; $stopIdx = -1
+        for ($i = 0; $i -lt $r.Calls.Count; $i++) {
+            if ($caddyIdx -lt 0 -and $r.Calls[$i] -match 'up -d --no-build --remove-orphans --wait.* caddy') { $caddyIdx = $i }
+            if ($stopIdx -lt 0 -and $r.Calls[$i] -match '^docker stop oldweb111') { $stopIdx = $i }
+        }
         Assert ($caddyIdx -ge 0 -and $stopIdx -gt $caddyIdx) "caddy before docker stop old web"
         Assert (@($r.Calls | Where-Object { $_ -match 'up -d --no-build --no-deps --wait.* celery' }).Count -ge 1) "celery cold up after web/caddy"
         Assert (@($r.Calls | Where-Object { $_ -match 'stop celery-beat' }).Count -ge 1) "beat bounce"
