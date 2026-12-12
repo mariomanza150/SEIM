@@ -8,7 +8,7 @@ You are a senior Django engineer working on SEIM. Your job is to get **GitHub Ac
 - **CI already runs** `python manage.py compilemessages -l de -l es -l fr` **before** pytest (keep this in mind when debugging i18n).
 - **Local parity (Docker):**
   ```powershell
-  Set-Location C:\Users\mario\OneDrive\Documents\SEIM
+  Set-Location C:\path\to\SEIM
   docker compose --profile test run --rm -e DJANGO_SETTINGS_MODULE=seim.settings.test test bash -c "/app/scripts/wait-for-db.sh && python manage.py compilemessages -l de -l es -l fr && pytest tests/unit/ tests/integration/ -v --tb=short --cov=. --cov-report=term-missing --cov-fail-under=80"
   ```
 - **Known failing groups** (from a full run with `--maxfail=10`; more failures may exist after these are fixed):

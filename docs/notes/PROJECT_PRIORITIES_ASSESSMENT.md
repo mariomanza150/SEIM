@@ -226,7 +226,7 @@ docker-compose -f docker-compose.prod.yml exec web python manage.py collectstati
 
 ## 🎯 Recommended Action Plan
 
-### For You (Mario):
+### For maintainers:
 
 **Option A: Quick Polish & Ready** ⏱️ 30 minutes
 ```bash

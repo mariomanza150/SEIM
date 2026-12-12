@@ -11,7 +11,7 @@
 
 ```bash
 # Navigate to project root
-cd c:\Users\mario\OneDrive\Documents\SEIM
+cd C:\path\to\SEIM
 
 # Create Vue project
 npm create vue@latest frontend-vue
@@ -740,7 +740,7 @@ VITE_WS_URL=wss://your-domain.com
 
 ```bash
 # Terminal 1: Start Django backend
-cd c:\Users\mario\OneDrive\Documents\SEIM
+cd C:\path\to\SEIM
 python manage.py runserver
 
 # Terminal 2: Start Vue frontend

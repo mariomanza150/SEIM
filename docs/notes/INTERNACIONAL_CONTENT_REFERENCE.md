@@ -32,9 +32,9 @@ Description of CGRI's role in promoting international mobility and managing coll
 ### 2. CGRI Institutional Section (`/internacional/institucional/`)
 
 **Contact Information:**
-- **Coordinator**: Dra. Lourdes Morales Oyervides
+- **Coordinator**: International Relations Coordinator
 - **Title**: Coordinadora General de Relaciones Internacionales
-- **Email**: lourdesmorales@uadec.edu.mx
+- **Email**: relaciones.internacionales@uadec.edu.mx
 - **Alternate**: relaciones.internacionales@uadec.edu.mx
 - **Phone**: 844 415 3077 | 844 416 9995
 - **Address**: Lic. Salvador González Lobo s/n, Col. República Ote., Saltillo, Coah. C.P. 25280
@@ -316,9 +316,9 @@ Description of mobility opportunities and benefits of studying abroad through UA
 ## 📞 Contact Information
 
 **Primary Contact:**
-- **Name**: Dra. Lourdes Morales Oyervides
+- **Name**: International Relations Coordinator
 - **Position**: Coordinadora General de Relaciones Internacionales
-- **Email**: lourdesmorales@uadec.edu.mx
+- **Email**: relaciones.internacionales@uadec.edu.mx
 
 **General Contact:**
 - **Email**: relaciones.internacionales@uadec.edu.mx
