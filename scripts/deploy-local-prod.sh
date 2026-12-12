@@ -70,14 +70,42 @@ docker compose -p "$PROJECT_NAME" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
     up -d --no-build --wait db redis
 
 BACKUP_DIR="${SEIM_DB_BACKUP_DIR:-backups/local-prod}"
+BACKUP_KEEP="${SEIM_DB_BACKUP_KEEP:-10}"
+BACKUP_MIN_BYTES="${SEIM_DB_BACKUP_MIN_BYTES:-1024}"
 mkdir -p "$BACKUP_DIR"
 DB_PASSWORD="$(grep -E '^\s*DB_PASSWORD\s*=' "$ENV_FILE" | head -1 | cut -d= -f2- | tr -d "\"'" || true)"
 DB_PASSWORD="${DB_PASSWORD:-changeme123}"
-DUMP_FILE="$BACKUP_DIR/seim_prod-$(date -u +%Y%m%dT%H%M%SZ).dump"
+DUMP_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+DUMP_FILE="$BACKUP_DIR/seim_prod-${DUMP_STAMP}.dump"
+TOC_FILE="$BACKUP_DIR/seim_prod-${DUMP_STAMP}.toc.txt"
 step "Pre-migrate database backup (pg_dump -> $DUMP_FILE)"
 docker compose -p "$PROJECT_NAME" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
     exec -T -e "PGPASSWORD=$DB_PASSWORD" db \
     pg_dump -U seimuser -d seim_prod -Fc > "$DUMP_FILE"
+
+DUMP_SIZE="$(wc -c < "$DUMP_FILE" | tr -d ' ')"
+echo "pg_dump size: ${DUMP_SIZE} bytes (minimum ${BACKUP_MIN_BYTES})"
+if [[ "${DUMP_SIZE}" -lt "${BACKUP_MIN_BYTES}" ]]; then
+    echo "ERROR: pg_dump verification failed: dump size ${DUMP_SIZE} < ${BACKUP_MIN_BYTES}" >&2
+    exit 1
+fi
+step "Verify dump (pg_restore --list)"
+docker compose -p "$PROJECT_NAME" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
+    exec -T db pg_restore --list < "$DUMP_FILE" > "$TOC_FILE"
+if [[ ! -s "$TOC_FILE" ]]; then
+    echo "ERROR: pg_restore --list produced empty TOC; migrate aborted" >&2
+    exit 1
+fi
+# Retention: keep newest N dumps (+ TOC sidecars).
+i=0
+# shellcheck disable=SC2012
+for old in $(ls -1t "$BACKUP_DIR"/seim_prod-*.dump 2>/dev/null); do
+    i=$((i + 1))
+    if [[ "$i" -gt "$BACKUP_KEEP" ]]; then
+        stem="${old%.dump}"
+        rm -f "$old" "${stem}.toc.txt" "${stem}.toc.err"
+    fi
+done
 
 step "Applying migrations (one-shot migrate service)"
 docker compose -p "$PROJECT_NAME" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" \
