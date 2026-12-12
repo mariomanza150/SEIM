@@ -1259,6 +1259,16 @@ class DocumentCommentViewSet(viewsets.ModelViewSet):
     serializer_class = DocumentCommentSerializer
     permission_classes = [permissions.IsAuthenticated]
 
+    def _is_staff_commenter(self, user) -> bool:
+        return bool(
+            user.is_staff
+            or user.is_superuser
+            or (
+                hasattr(user, "has_any_role")
+                and user.has_any_role(["coordinator", "admin"])
+            )
+        )
+
     def get_queryset(self):
         """Filter comments based on user permissions."""
         user = self.request.user
@@ -1281,6 +1291,22 @@ class DocumentCommentViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("You cannot comment on this document.")
         serializer.save(author=self.request.user)
         invalidate_application_api_responses(document.application)
+
+    def perform_update(self, serializer):
+        user = self.request.user
+        comment = serializer.instance
+        if not self._is_staff_commenter(user) and comment.author_id != user.id:
+            raise PermissionDenied("You can only edit your own comments.")
+        serializer.save()
+        invalidate_application_api_responses(comment.document.application)
+
+    def perform_destroy(self, instance):
+        user = self.request.user
+        if not self._is_staff_commenter(user) and instance.author_id != user.id:
+            raise PermissionDenied("You can only delete your own comments.")
+        application = instance.document.application
+        instance.delete()
+        invalidate_application_api_responses(application)
 
     @cache_api_response(timeout=300, key_func=_document_comment_list_cache_key)
     def list(self, request, *args, **kwargs):
