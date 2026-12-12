@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@bpmn-io/properties-panel": "^3.60.2",
-    "@sentry/vue": "^11.20.0",
+    "@sentry/vue": "^11.25.0",
     "axios": "^1.21.1",
     "bootstrap": "^5.3.9",
     "bootstrap-icons": "^1.13.2",
