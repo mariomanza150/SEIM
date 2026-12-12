@@ -329,9 +329,7 @@ def _dashboard_config_user_path_cache_key(prefix, *args, **kwargs):
     request = args[1]
     user_key = str(request.user.pk) if request.user.is_authenticated else "anon"
     digest = hashlib.sha256(request.get_full_path().encode()).hexdigest()[:32]
-    return CacheManager.get_cache_key(
-        "api_response", f"{prefix}:{user_key}:{digest}"
-    )
+    return CacheManager.get_cache_key("api_response", f"{prefix}:{user_key}:{digest}")
 
 
 def _dashboard_config_list_cache_key(*args, **kwargs):
