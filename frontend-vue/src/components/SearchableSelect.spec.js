@@ -115,6 +115,48 @@ describe('SearchableSelect', () => {
     expect(items.map((li) => li.text())).toContain('No scale')
   })
 
+  it('resolves the label when options arrive after modelValue', async () => {
+    const wrapper = mount(SearchableSelect, {
+      props: {
+        modelValue: '42',
+        options: [],
+      },
+    })
+
+    expect(wrapper.get('input').element.value).toBe('42')
+
+    await wrapper.setProps({
+      options: [{ value: '42', label: 'Campus Norte' }],
+    })
+    await flushPromises()
+
+    expect(wrapper.get('input').element.value).toBe('Campus Norte')
+    expect(wrapper.emitted('update:modelValue')).toBeFalsy()
+  })
+
+  it('does not overwrite an active search query when options change', async () => {
+    const wrapper = mount(SearchableSelect, {
+      props: {
+        modelValue: '42',
+        options: [],
+      },
+    })
+    const input = wrapper.get('input')
+    await input.trigger('focus')
+    await input.setValue('camp')
+
+    await wrapper.setProps({
+      options: [
+        { value: '42', label: 'Campus Norte' },
+        { value: '7', label: 'Campus Sur' },
+      ],
+    })
+    await flushPromises()
+
+    expect(input.element.value).toBe('camp')
+    expect(wrapper.emitted('update:modelValue')).toBeFalsy()
+  })
+
   it('keeps a value picked from the list after blur', async () => {
     vi.useFakeTimers()
     const wrapper = mount(SearchableSelect, {

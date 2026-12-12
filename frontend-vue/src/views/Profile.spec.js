@@ -715,6 +715,110 @@ describe('Profile catalogs and credits', () => {
     expect(wrapper.find('[data-testid="profile-credits-error"]').exists()).toBe(true)
     expect(api.patch).not.toHaveBeenCalled()
   })
+
+  it('ignores stale school catalog responses when the unidad changes', async () => {
+    let resolveA
+    let resolveB
+    api.get.mockImplementation((url, config) => {
+      if (url === '/api/accounts/profile/') {
+        return Promise.resolve({
+          data: {
+            ...profilePayload,
+            unidad: '',
+            school: '',
+            home_academic_program: '',
+          },
+        })
+      }
+      if (url === '/api/accounts/catalogs/unidades/') {
+        return Promise.resolve({
+          data: [
+            { id: 'unidad-1', name: 'Ciudad Universitaria' },
+            { id: 'unidad-2', name: 'Campus Norte' },
+          ],
+        })
+      }
+      if (url === '/api/accounts/catalogs/schools/') {
+        const unidad = config?.params?.unidad
+        if (unidad === 'unidad-1') {
+          return new Promise((resolve) => {
+            resolveA = resolve
+          })
+        }
+        if (unidad === 'unidad-2') {
+          return new Promise((resolve) => {
+            resolveB = resolve
+          })
+        }
+      }
+      if (url === '/api/accounts/catalogs/programs/') return Promise.resolve({ data: [] })
+      const shared = sharedCatalogResponse(url, config)
+      if (shared) return shared
+      return Promise.resolve({ data: [] })
+    })
+
+    const wrapper = mountProfile()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="profile-unidad"]').setValue('unidad-1')
+    await flushPromises()
+    expect(typeof resolveA).toBe('function')
+
+    await wrapper.get('[data-testid="profile-unidad"]').setValue('unidad-2')
+    await flushPromises()
+    expect(typeof resolveB).toBe('function')
+
+    resolveB({ data: [{ id: 'school-b', name: 'School B only' }] })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="profile-school"]').text()).toContain('School B only')
+
+    resolveA({ data: [{ id: 'school-a', name: 'School A stale' }] })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="profile-school"]').text()).toContain('School B only')
+    expect(wrapper.get('[data-testid="profile-school"]').text()).not.toContain('School A stale')
+  })
+
+  it('clears schools and ignores a pending response when unidad is cleared', async () => {
+    let resolvePending
+    api.get.mockImplementation((url, config) => {
+      if (url === '/api/accounts/profile/') {
+        return Promise.resolve({
+          data: {
+            ...profilePayload,
+            unidad: '',
+            school: '',
+            home_academic_program: '',
+          },
+        })
+      }
+      if (url === '/api/accounts/catalogs/unidades/') {
+        return Promise.resolve({ data: [{ id: 'unidad-1', name: 'Ciudad Universitaria' }] })
+      }
+      if (url === '/api/accounts/catalogs/schools/') {
+        return new Promise((resolve) => {
+          resolvePending = resolve
+        })
+      }
+      if (url === '/api/accounts/catalogs/programs/') return Promise.resolve({ data: [] })
+      const shared = sharedCatalogResponse(url, config)
+      if (shared) return shared
+      return Promise.resolve({ data: [] })
+    })
+
+    const wrapper = mountProfile()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="profile-unidad"]').setValue('unidad-1')
+    await flushPromises()
+    expect(typeof resolvePending).toBe('function')
+
+    await wrapper.get('[data-testid="profile-unidad"]').setValue('')
+    await flushPromises()
+
+    resolvePending({ data: [{ id: 'school-late', name: 'Late school' }] })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="profile-school"]').text()).not.toContain('Late school')
+  })
 })
 
 describe('Profile Promedio and grade scale policy', () => {
