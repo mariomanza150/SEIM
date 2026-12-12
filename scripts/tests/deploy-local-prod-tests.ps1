@@ -37,7 +37,8 @@ case "$*" in
     exit 0;;
   *pg_dump*)
     # Enough bytes for the default SEIM_DB_BACKUP_MIN_BYTES=1024 size gate.
-    python3 -c 'import sys; sys.stdout.buffer.write(b"P"*1200)'
+    # Flush explicitly; Start-Process RedirectStandardOutput can see 0 bytes otherwise.
+    python3 -c 'import sys; sys.stdout.buffer.write(b"P"*1200); sys.stdout.buffer.flush()'
     exit 0;;
   *pg_restore*)
     # Drain stdin so Start-Process -RedirectStandardInput does not hit Broken pipe
