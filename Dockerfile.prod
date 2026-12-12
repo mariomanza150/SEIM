@@ -83,9 +83,10 @@ COPY . .
 # Copy Vue.js build from frontend-builder stage
 COPY --from=frontend-builder /app/frontend-vue/dist /app/frontend-vue/dist
 
-# Bake collected statics (including Vue dist) into the image. local-prod does not run
-# collectstatic at container start and must not mount a volume over /app/staticfiles.
-# Runtime compose/k8s must still set DJANGO_SETTINGS_MODULE.
+# Bake collected statics (including Vue dist) into the image as a baseline.
+# local-prod web entrypoint also runs collectstatic before gunicorn so a recreated
+# container cannot come up with an empty STATIC_ROOT. Do not mount a volume over
+# /app/staticfiles. Runtime compose/k8s must still set DJANGO_SETTINGS_MODULE.
 RUN DJANGO_SETTINGS_MODULE=seim.settings.test \
     SECRET_KEY=build-time-placeholder-not-for-runtime \
     DEBUG=false \
@@ -96,8 +97,8 @@ RUN mkdir -p /var/log/seim /app/logs /app/staticfiles /app/media && \
     chown -R seim:seim /app /var/log/seim
 
 # Make scripts executable
-RUN chmod +x /app/scripts/wait-for-db.sh /app/scripts/local-prod-web-entry.sh && \
-    sed -i 's/\r$//' /app/scripts/local-prod-web-entry.sh /app/scripts/wait_for_db_tcp.py
+RUN chmod +x /app/scripts/wait-for-db.sh /app/scripts/wait-for-redis.sh /app/scripts/local-prod-web-entry.sh && \
+    sed -i 's/\r$//' /app/scripts/local-prod-web-entry.sh /app/scripts/wait_for_db_tcp.py /app/scripts/wait-for-redis.sh
 
 # Switch to non-root user
 USER seim
