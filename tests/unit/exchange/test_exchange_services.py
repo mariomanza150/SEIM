@@ -547,7 +547,9 @@ class TestApplicationService:
   </bpmn:process>
 </bpmn:definitions>
 """
-        wf = WorkflowDefinition.objects.create(name="Cap WF", slug="cap-wf", is_active=True)
+        wf = WorkflowDefinition.objects.create(
+            name="Cap WF", slug="cap-wf", is_active=True
+        )
         wv = WorkflowVersion.objects.create(
             definition=wf,
             version=1,
