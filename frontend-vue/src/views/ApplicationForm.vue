@@ -1086,6 +1086,7 @@ import TesterEligibilityOverview from '@/components/qa/TesterEligibilityOverview
 import SearchableSelect from '@/components/SearchableSelect.vue'
 import { spokenLanguageSelectOptions } from '@/utils/spokenLanguageOptions'
 import { findScale, gradeScaleBounds, gradeScalePolicy } from '@/utils/gradeScale'
+import { formatDate as formatCalendarDate, parseLocalDate } from '@/utils/formatters'
 
 const route = useRoute()
 const router = useRouter()
@@ -1719,8 +1720,7 @@ function startOfToday() {
 }
 
 function parseDateOnly(dateString) {
-  if (!dateString) return null
-  return new Date(`${dateString}T00:00:00`)
+  return parseLocalDate(dateString)
 }
 
 function applyProgramContext() {
@@ -2312,21 +2312,20 @@ async function saveDraft() {
 }
 
 function formatDate(dateString) {
-  if (!dateString) return t('applicationFormPage.notAvailable')
-  const loc = locale.value === 'es' ? 'es' : 'en-US'
-  const date = new Date(dateString)
-  return date.toLocaleDateString(loc, {
-    year: 'numeric',
+  return formatCalendarDate({
+    dateString,
+    locale: locale.value,
+    fallback: t('applicationFormPage.notAvailable'),
     month: 'long',
-    day: 'numeric',
   })
 }
 
 function calculateDuration(startDate, endDate) {
   if (!startDate || !endDate) return t('applicationFormPage.notAvailable')
 
-  const start = new Date(startDate)
-  const end = new Date(endDate)
+  const start = parseDateOnly(startDate)
+  const end = parseDateOnly(endDate)
+  if (!start || !end) return t('applicationFormPage.notAvailable')
   const days = Math.ceil((end - start) / (1000 * 60 * 60 * 24))
   const months = Math.round(days / 30)
 
