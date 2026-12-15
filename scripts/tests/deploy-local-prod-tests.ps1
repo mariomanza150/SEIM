@@ -53,6 +53,35 @@ case "$*" in
   *'run --rm migrate'*) exit ${FAKE_MIGRATE_EXIT:-0};;
   *'docker-compose.registry.yml'*|*'up -d --wait --wait-timeout 60'*) exit 0;;
   *'up -d --no-build --wait'*'db redis'*) exit ${FAKE_DATA_UP_EXIT:-0};;
+  *'ps -q web'*)
+    if [ -f "$FAKE_WEB_SCALED_FLAG" ]; then
+      printf '%s\n' "${FAKE_WEB_OLD_ID:-oldweb111}" "${FAKE_WEB_NEW_ID:-newweb222}"
+    elif [ -n "$FAKE_WEB_PS_IDS" ]; then printf '%s\n' $FAKE_WEB_PS_IDS; fi
+    exit 0;;
+  *'ps -q celery'*)
+    if [ -n "$FAKE_CELERY_PS_IDS" ]; then printf '%s\n' $FAKE_CELERY_PS_IDS; fi
+    exit 0;;
+  inspect*)
+  # Health wait during blue-green rollout.
+    echo healthy
+    exit 0;;
+  'stop '*|'rm '*)
+    exit 0;;
+  *'--scale web='*|*'--no-recreate --scale web='*)
+    : > "$FAKE_WEB_SCALED_FLAG"
+    exit 0;;
+  *'up -d --no-build --no-deps --wait'*' web'*)
+    exit 0;;
+  *'up -d --no-build --no-deps --no-recreate --scale'*' web'*)
+    exit 0;;
+  *'up -d --no-build --remove-orphans --wait'*' caddy'*)
+    exit 0;;
+  *'up -d --no-build --remove-orphans --no-deps'*' toefl'*)
+    exit 0;;
+  *'stop celery-beat'*|*'up -d --no-build --no-deps --wait'*' celery-beat'*)
+    exit 0;;
+  *'up -d --no-build --no-deps --wait'*' celery'*)
+    exit 0;;
   *' up '*) [ "$FAKE_UP" = hang ] && exec sleep 600; exit ${FAKE_UP_EXIT:-0};;
   'push '*|'tag '*|'pull '*) exit 0;;
   "ps -a "*)
@@ -90,9 +119,11 @@ $script:failures = 0
 $script:passed = 0
 function Assert([bool]$Cond, [string]$Message) { if (-not $Cond) { throw "assertion failed: $Message" } }
 
-function Invoke-Deploy([hashtable]$Env, [string[]]$DeployArgs) {
+function Invoke-Deploy([hashtable]$Env, [string[]]$DeployArgs, [switch]$WithRollout) {
     $lock = Join-Path $root ("lock-" + [Guid]::NewGuid().ToString("N") + "/maintenance.lock")
+    $scaledFlag = Join-Path $root ("scaled-" + [Guid]::NewGuid().ToString("N"))
     $vars = @{ PATH = "$bin$([IO.Path]::PathSeparator)$env:PATH"; MAINTENANCE_LOCK = $lock; FAKE_CALLS = $calls;
+               FAKE_WEB_SCALED_FLAG = $scaledFlag;
                GITHUB_RUN_ID = "111"; GITHUB_RUN_ATTEMPT = "1";
                SEIM_IMAGE_TAG = "testdeadbeef"; GIT_COMMIT = "testdeadbeef";
                LOCAL_REGISTRY = "127.0.0.1:5000" } + $Env
@@ -104,7 +135,9 @@ function Invoke-Deploy([hashtable]$Env, [string[]]$DeployArgs) {
             New-Item -ItemType Directory -Force -Path (Split-Path $lock) | Out-Null
             Set-Content -Path $lock -Value $Env.PRELOCK -NoNewline
         }
-        $out = & $pwshExe -NoProfile -File (Join-Path $sandbox "scripts/deploy-local-prod.ps1") -SkipPull -SkipSmoke -HealthTimeoutSec 6 -ComposeUpTimeoutSec 3 -LockWaitSec 2 -StartTimeoutSec 5 @DeployArgs 2>&1 | Out-String
+        $scriptArgs = @("-SkipPull", "-SkipSmoke", "-HealthTimeoutSec", "6", "-ComposeUpTimeoutSec", "3", "-LockWaitSec", "2", "-StartTimeoutSec", "5", "-MinFreeMemoryGiB", "0", "-RolloutTimeoutSec", "30")
+        if (-not $WithRollout) { $scriptArgs += "-SkipRollout" }
+        $out = & $pwshExe -NoProfile -File (Join-Path $sandbox "scripts/deploy-local-prod.ps1") @scriptArgs @DeployArgs 2>&1 | Out-String
         $code = $LASTEXITCODE
     } finally {
         foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
@@ -201,6 +234,34 @@ try {
             Assert ($r.Code -ne 0 -and $r.Out -match "not healthy") "out: $($r.Out)"
             Assert (-not $r.LockLeft) "released"
         } finally { Set-Healthy $true }
+    }
+
+    Test-Case "memory check runs after db/redis and before pg_dump backup" {
+        $r = Invoke-Deploy @{} @()
+        Assert ($r.Code -eq 0) "exit $($r.Code)"
+        $memAt = $r.Out.IndexOf("Available memory")
+        $dumpAt = $r.Out.IndexOf("Pre-migrate database backup")
+        Assert ($memAt -ge 0 -and $dumpAt -gt $memAt) "memory before backup: mem=$memAt dump=$dumpAt"
+        $dbIdx = -1; $dumpIdx = -1
+        for ($i = 0; $i -lt $r.Calls.Count; $i++) {
+            if ($dbIdx -lt 0 -and $r.Calls[$i] -match 'up -d --no-build --wait --wait-timeout 180 db redis') { $dbIdx = $i }
+            if ($dumpIdx -lt 0 -and $r.Calls[$i] -match 'pg_dump') { $dumpIdx = $i }
+        }
+        Assert ($dbIdx -ge 0 -and $dumpIdx -gt $dbIdx) "db/redis docker call before pg_dump"
+    }
+
+    Test-Case "blue-green rollout: web scale, caddy before stop rm old web, then celery" {
+        $r = Invoke-Deploy @{ FAKE_WEB_PS_IDS = "oldweb111"; FAKE_WEB_OLD_ID = "oldweb111"; FAKE_WEB_NEW_ID = "newweb222"; FAKE_CELERY_PS_IDS = "" } @() -WithRollout
+        Assert ($r.Code -eq 0) "exit $($r.Code): $($r.Out)"
+        Assert (@($r.Calls | Where-Object { $_ -match '--scale web=' }).Count -ge 1) "web scaled"
+        $caddyIdx = -1; $stopIdx = -1
+        for ($i = 0; $i -lt $r.Calls.Count; $i++) {
+            if ($caddyIdx -lt 0 -and $r.Calls[$i] -match 'up -d --no-build --remove-orphans --wait.* caddy') { $caddyIdx = $i }
+            if ($stopIdx -lt 0 -and $r.Calls[$i] -match '^docker stop oldweb111') { $stopIdx = $i }
+        }
+        Assert ($caddyIdx -ge 0 -and $stopIdx -gt $caddyIdx) "caddy before docker stop old web"
+        Assert (@($r.Calls | Where-Object { $_ -match 'up -d --no-build --no-deps --wait.* celery' }).Count -ge 1) "celery cold up after web/caddy"
+        Assert (@($r.Calls | Where-Object { $_ -match 'stop celery-beat' }).Count -ge 1) "beat bounce"
     }
 } finally {
     Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
