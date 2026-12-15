@@ -90,6 +90,10 @@ DEBUG = False
 # (test stacks set DEPLOY_TIER=test explicitly).
 DEPLOY_TIER = env("DEPLOY_TIER", default="production").strip().lower()
 
+# Prefer Sec-WebSocket-Protocol JWT; query-string tokens end up in logs/history.
+# Opt in explicitly if a legacy client still needs ?token=.
+WEBSOCKET_ALLOW_QUERY_JWT = env.bool("WEBSOCKET_ALLOW_QUERY_JWT", default=False)
+
 # Virus scanner: no silent mock default on production-like tiers.
 VIRUS_SCANNER_TYPE = resolve_virus_scanner_type(deploy_tier=DEPLOY_TIER)
 VIRUS_SCAN_FAIL_SECURE = env.bool("VIRUS_SCAN_FAIL_SECURE", default=True)
