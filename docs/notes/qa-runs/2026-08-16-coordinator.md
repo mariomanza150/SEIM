@@ -53,7 +53,7 @@
 ### 4.3 Open application from queue (`coord-review`) — **Blocked** (env)
 
 - Queue had **zero** Open links (4.1 load failure).
-- Direct URL `/seim/applications/e878ed55-6c94-491a-af22-d40843e311cb` (the only DB application: draft for `mmanzano@uadec.edu.mx`, **not** a demo review seed) → **“Failed to load application details.”** Same `/api/applications/` 404.
+- Direct URL `/seim/applications/e878ed55-6c94-491a-af22-d40843e311cb` (the only DB application: draft for `user@example.edu`, **not** a demo review seed) → **“Failed to load application details.”** Same `/api/applications/` 404.
 - No Diego Lopez / `student.review@test.com` seed on this stack.
 
 ### 4.4 Status change (`coord-review`) — **Blocked** (env)

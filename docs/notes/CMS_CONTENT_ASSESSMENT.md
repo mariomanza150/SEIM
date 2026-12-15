@@ -179,7 +179,7 @@ The CMS perfectly fulfills all intended purposes with professional execution.
 **Purpose**: Institutional/administrative information  
 **Content**:
 - Mission and vision
-- Contact information (Dra. Lourdes Morales Oyervides)
+- Contact information (International Relations Coordinator)
 - International cooperation overview
 - Organizational structure
 - Partnerships and associations

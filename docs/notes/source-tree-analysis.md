@@ -1,7 +1,7 @@
 # SEIM Source Tree Analysis
 
 **Generated:** 2025-01-27  
-**Project Root:** `c:\Users\mario\OneDrive\Documents\SEIM`
+**Project Root:** `C:\path\to\SEIM`
 
 The Django `frontend` app, `templates/frontend/`, and `static/js/modules/` listed below are removed. App UI is `frontend-vue/` at `/seim/`.
 

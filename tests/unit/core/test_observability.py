@@ -271,13 +271,13 @@ def test_kv_regex_catches_compound_secret_and_name_keys():
 
 
 def test_own_origin_targets_are_anchored():
-    (pattern,) = own_origin_targets("https://seim.incognitoslw.com/")
-    assert re.match(pattern, "https://seim.incognitoslw.com/api/x")
-    assert re.match(pattern, "https://seim.incognitoslw.com")
+    (pattern,) = own_origin_targets("https://seim.example.test/")
+    assert re.match(pattern, "https://seim.example.test/api/x")
+    assert re.match(pattern, "https://seim.example.test")
     assert not re.match(
-        pattern, "https://evil.example/?next=https://seim.incognitoslw.com/"
+        pattern, "https://evil.example/?next=https://seim.example.test/"
     )
-    assert not re.match(pattern, "https://seim.incognitoslw.com.evil.example/")
+    assert not re.match(pattern, "https://seim.example.test.evil.example/")
     assert own_origin_targets("") == []
 
 

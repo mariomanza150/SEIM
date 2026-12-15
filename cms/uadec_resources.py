@@ -68,9 +68,9 @@ YOUTUBE_PLAYLIST_EMBED = (
 )
 
 CONTACT = {
-    "coordinator_name": "Dra. Lourdes Morales Oyervides",
+    "coordinator_name": "International Relations Coordinator",
     "coordinator_title": "Coordinadora General de Relaciones Internacionales",
-    "coordinator_email": "lourdesmorales@uadec.edu.mx",
+    "coordinator_email": "relaciones.internacionales@uadec.edu.mx",
     "office_email": "relaciones.internacionales@uadec.edu.mx",
     "phone": "844 415 3077 | 844 416 9995",
     "office": (

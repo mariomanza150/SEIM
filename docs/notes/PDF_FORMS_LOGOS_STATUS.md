@@ -238,7 +238,7 @@ While we created the infrastructure, manual upload through Wagtail admin is:
 
 ## 🚀 Next Actions
 
-### For You (Mario)
+### For maintainers
 1. ✅ **PDFs are ready!** - Consider adding download blocks to Documentation page
 2. 📝 **Upload 1-2 logos manually** to test the process
 3. 🎯 **Decide**: Quick manual approach or continue debugging automation?
