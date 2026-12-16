@@ -53,6 +53,46 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/smoke-local-prod-image-tests.ps1
 
+  caddy-config:
+    name: Caddy config (validate + healthcheck binary)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve Caddy image from compose
+        id: caddy
+        run: |
+          image=$(awk '/^  caddy:/{in_caddy=1} in_caddy && /^[[:space:]]+image:/{print $2; exit}' docker-compose.local-prod.yml)
+          if [ -z "$image" ]; then
+            echo "::error::Could not read caddy image from docker-compose.local-prod.yml"
+            exit 1
+          fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "Using Caddy image: $image"
+
+      - name: Validate Caddyfile
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}/deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            "${{ steps.caddy.outputs.image }}" \
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
+      - name: Assert healthcheck wget exists
+        run: |
+          docker run --rm --entrypoint /bin/sh \
+            "${{ steps.caddy.outputs.image }}" \
+            -c 'test -x /usr/bin/wget'
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "## Caddy config"
+            echo "- Image: \`${{ steps.caddy.outputs.image }}\`"
+            echo "- \`caddy validate\` on \`deploy/caddy/Caddyfile\`"
+            echo "- Assert \`/usr/bin/wget\` exists (compose healthcheck binary)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   lint:
     name: Lint (Ruff)
     runs-on: ubuntu-latest
