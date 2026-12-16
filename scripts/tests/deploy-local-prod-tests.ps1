@@ -61,12 +61,34 @@ case "$*" in
   *'ps -q celery'*)
     if [ -n "$FAKE_CELERY_PS_IDS" ]; then printf '%s\n' $FAKE_CELERY_PS_IDS; fi
     exit 0;;
+  *'ps -q caddy'*)
+    if [ -f "$FAKE_CADDY_UP_FLAG" ]; then
+      printf '%s\n' "${FAKE_CADDY_ID:-caddy999}"
+    elif [ -n "$FAKE_CADDY_PS_IDS" ]; then printf '%s\n' $FAKE_CADDY_PS_IDS; fi
+    exit 0;;
+  *'ps -q --filter publish='*|*'ps -q --filter'*"publish="*)
+    # FAKE_PORT_PUBLISHERS="8020:oldweb111,8021:oldweb111" (comma-separated port:id)
+    port=""
+    for a in $*; do
+      case "$a" in
+        publish=*) port="${a#publish=}";;
+      esac
+    done
+    if [ -n "$port" ] && [ -n "$FAKE_PORT_PUBLISHERS" ]; then
+      echo "$FAKE_PORT_PUBLISHERS" | tr ',' '\n' | while IFS= read -r pair; do
+        p="${pair%%:*}"; id="${pair#*:}"
+        [ "$p" = "$port" ] && [ -n "$id" ] && printf '%s\n' "$id"
+      done
+    fi
+    exit 0;;
   inspect*)
-  # Health wait during blue-green rollout.
-    echo healthy
+  # Health wait during blue-green rollout / caddy handoff.
+    echo "${FAKE_INSPECT_HEALTH:-healthy}"
     exit 0;;
   'stop '*|'rm '*)
     exit 0;;
+  'start '*)
+    exit ${FAKE_START_EXIT:-0};;
   *'--scale web='*|*'--no-recreate --scale web='*)
     : > "$FAKE_WEB_SCALED_FLAG"
     exit 0;;
@@ -74,8 +96,17 @@ case "$*" in
     exit 0;;
   *'up -d --no-build --no-deps --no-recreate --scale'*' web'*)
     exit 0;;
+  *'up -d --no-build --no-deps --wait'*' caddy'*)
+    : > "$FAKE_CADDY_UP_FLAG"
+    # Clear port publishers after a successful handoff (old owner released).
+    if [ "${FAKE_CADDY_UP_EXIT:-0}" = "0" ]; then
+      unset FAKE_PORT_PUBLISHERS
+    fi
+    exit ${FAKE_CADDY_UP_EXIT:-0};;
   *'up -d --no-build --remove-orphans --wait'*' caddy'*)
-    exit 0;;
+    # Legacy pattern must not be used after the cutover fix.
+    echo "fake docker: unexpected caddy up without --no-deps / with --remove-orphans: $*" >&2
+    exit 97;;
   *'up -d --no-build --remove-orphans --no-deps'*' toefl'*)
     exit 0;;
   *'stop celery-beat'*|*'up -d --no-build --no-deps --wait'*' celery-beat'*)
@@ -122,8 +153,9 @@ function Assert([bool]$Cond, [string]$Message) { if (-not $Cond) { throw "assert
 function Invoke-Deploy([hashtable]$Env, [string[]]$DeployArgs, [switch]$WithRollout) {
     $lock = Join-Path $root ("lock-" + [Guid]::NewGuid().ToString("N") + "/maintenance.lock")
     $scaledFlag = Join-Path $root ("scaled-" + [Guid]::NewGuid().ToString("N"))
+    $caddyUpFlag = Join-Path $root ("caddyup-" + [Guid]::NewGuid().ToString("N"))
     $vars = @{ PATH = "$bin$([IO.Path]::PathSeparator)$env:PATH"; MAINTENANCE_LOCK = $lock; FAKE_CALLS = $calls;
-               FAKE_WEB_SCALED_FLAG = $scaledFlag;
+               FAKE_WEB_SCALED_FLAG = $scaledFlag; FAKE_CADDY_UP_FLAG = $caddyUpFlag;
                GITHUB_RUN_ID = "111"; GITHUB_RUN_ATTEMPT = "1";
                SEIM_IMAGE_TAG = "testdeadbeef"; GIT_COMMIT = "testdeadbeef";
                LOCAL_REGISTRY = "127.0.0.1:5000" } + $Env
@@ -256,12 +288,68 @@ try {
         Assert (@($r.Calls | Where-Object { $_ -match '--scale web=' }).Count -ge 1) "web scaled"
         $caddyIdx = -1; $stopIdx = -1
         for ($i = 0; $i -lt $r.Calls.Count; $i++) {
-            if ($caddyIdx -lt 0 -and $r.Calls[$i] -match 'up -d --no-build --remove-orphans --wait.* caddy') { $caddyIdx = $i }
+            if ($caddyIdx -lt 0 -and $r.Calls[$i] -match 'up -d --no-build --no-deps --wait.* caddy') { $caddyIdx = $i }
             if ($stopIdx -lt 0 -and $r.Calls[$i] -match '^docker stop oldweb111') { $stopIdx = $i }
         }
         Assert ($caddyIdx -ge 0 -and $stopIdx -gt $caddyIdx) "caddy before docker stop old web"
+        Assert (@($r.Calls | Where-Object { $_ -match 'up -d --no-build --remove-orphans --wait.* caddy' }).Count -eq 0) "caddy up must not use --remove-orphans"
         Assert (@($r.Calls | Where-Object { $_ -match 'up -d --no-build --no-deps --wait.* celery' }).Count -ge 1) "celery cold up after web/caddy"
         Assert (@($r.Calls | Where-Object { $_ -match 'stop celery-beat' }).Count -ge 1) "beat bounce"
+    }
+
+    Test-Case "caddy cutover: no port conflict uses --no-deps and does not stop foreign publishers" {
+        $r = Invoke-Deploy @{
+            FAKE_WEB_PS_IDS = "oldweb111"; FAKE_WEB_OLD_ID = "oldweb111"; FAKE_WEB_NEW_ID = "newweb222"
+            FAKE_CELERY_PS_IDS = ""; FAKE_PORT_PUBLISHERS = ""
+        } @() -WithRollout
+        Assert ($r.Code -eq 0) "exit $($r.Code): $($r.Out)"
+        Assert (@($r.Calls | Where-Object { $_ -match 'ps -q --filter publish=' }).Count -ge 1) "probed publish filters"
+        Assert (@($r.Calls | Where-Object { $_ -match 'up -d --no-build --no-deps --wait.* caddy' }).Count -eq 1) "caddy --no-deps"
+        Assert (@($r.Calls | Where-Object { $_ -match 'up -d --no-build --remove-orphans --wait.* caddy' }).Count -eq 0) "no remove-orphans on caddy"
+        # Handoff stop is only for port blockers; retirement stop of oldweb still happens after caddy.
+        $handoffStops = @()
+        $caddyIdx = -1
+        for ($i = 0; $i -lt $r.Calls.Count; $i++) {
+            if ($caddyIdx -lt 0 -and $r.Calls[$i] -match 'up -d --no-build --no-deps --wait.* caddy') { $caddyIdx = $i }
+            if ($caddyIdx -lt 0 -and $r.Calls[$i] -match '^docker stop ') { $handoffStops += $r.Calls[$i] }
+        }
+        Assert ($handoffStops.Count -eq 0) "no pre-caddy stop when ports are free: $($handoffStops -join ' | ')"
+        Assert ($r.Out -match "No non-caddy publisher") "log notes clear ports: $($r.Out)"
+    }
+
+    Test-Case "caddy cutover: old container holds ports — stop owner, then caddy --no-deps" {
+        $r = Invoke-Deploy @{
+            FAKE_WEB_PS_IDS = "oldweb111"; FAKE_WEB_OLD_ID = "oldweb111"; FAKE_WEB_NEW_ID = "newweb222"
+            FAKE_CELERY_PS_IDS = ""
+            FAKE_PORT_PUBLISHERS = "8020:oldweb111,8021:oldweb111"
+        } @() -WithRollout
+        Assert ($r.Code -eq 0) "exit $($r.Code): $($r.Out)"
+        $stopHandoffIdx = -1; $caddyIdx = -1; $retireIdx = -1
+        for ($i = 0; $i -lt $r.Calls.Count; $i++) {
+            if ($stopHandoffIdx -lt 0 -and $r.Calls[$i] -match '^docker stop oldweb111') { $stopHandoffIdx = $i }
+            if ($caddyIdx -lt 0 -and $r.Calls[$i] -match 'up -d --no-build --no-deps --wait.* caddy') { $caddyIdx = $i }
+            if ($caddyIdx -ge 0 -and $retireIdx -lt 0 -and $i -gt $caddyIdx -and $r.Calls[$i] -match '^docker stop oldweb111') { $retireIdx = $i }
+        }
+        Assert ($stopHandoffIdx -ge 0 -and $caddyIdx -gt $stopHandoffIdx) "stop port owner before caddy"
+        Assert ($r.Out -match "Port conflict before caddy up") "logs conflict: $($r.Out)"
+        Assert (@($r.Calls | Where-Object { $_ -match '^docker start oldweb111' }).Count -eq 0) "no rollback start on success"
+    }
+
+    Test-Case "caddy cutover: unhealthy caddy restores previous port owner and fails" {
+        $r = Invoke-Deploy @{
+            FAKE_WEB_PS_IDS = "oldweb111"; FAKE_WEB_OLD_ID = "oldweb111"; FAKE_WEB_NEW_ID = "newweb222"
+            FAKE_CELERY_PS_IDS = ""
+            FAKE_PORT_PUBLISHERS = "8020:oldweb111,8021:oldweb111"
+            FAKE_CADDY_UP_EXIT = "1"
+        } @() -WithRollout
+        Assert ($r.Code -ne 0) "should fail: $($r.Out)"
+        Assert ($r.Out -match "compose up caddy failed|Caddy handoff failed|rolling back") "reason: $($r.Out)"
+        Assert (@($r.Calls | Where-Object { $_ -match '^docker stop oldweb111' }).Count -ge 1) "released owner"
+        Assert (@($r.Calls | Where-Object { $_ -match '^docker start oldweb111' }).Count -ge 1) "restored owner"
+        Assert (@($r.Calls | Where-Object { $_ -match 'up -d --no-build --no-deps --wait.* caddy' }).Count -eq 1) "attempted caddy --no-deps"
+        # Rollout must not retire old web after a failed handoff.
+        Assert (@($r.Calls | Where-Object { $_ -match '^docker rm oldweb111' }).Count -eq 0) "old web not removed"
+        Assert (-not $r.LockLeft) "released lock"
     }
 } finally {
     Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
