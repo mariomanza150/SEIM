@@ -50,7 +50,7 @@ dependencies = [
     "python-dateutil==2.9.0.post0",
     "pytz==2026.6",
     "requests==2.34.2",
-    "django-js-reverse==0.10.2",
+    "django-js-reverse==1.0.0",
     "django-filter==24.3",
     # Wagtail CMS
     "wagtail==7.0.9",
