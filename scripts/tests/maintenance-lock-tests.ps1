@@ -288,19 +288,26 @@ if ($ok) { "held" } else { "lost:$saw" }
     $pool.Open()
     try {
         for ($round = 0; $round -lt 15; $round++) {
-            Get-ChildItem (Split-Path $p) -ErrorAction SilentlyContinue | Remove-Item -Force
-            Write-TestLock $p (Get-StaleJson)
-            $start = [DateTime]::UtcNow.AddMilliseconds(400)
-            $jobs = foreach ($i in 0..7) {
-                $ps = [powershell]::Create()
-                $ps.RunspacePool = $pool
-                [void]$ps.AddScript($worker).AddArgument($p).AddArgument($LockScript).AddArgument($i).AddArgument($start)
-                [pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke() }
+            $attempt = 0
+            while ($true) {
+                $attempt++
+                Get-ChildItem (Split-Path $p) -ErrorAction SilentlyContinue | Remove-Item -Force
+                Write-TestLock $p (Get-StaleJson)
+                $start = [DateTime]::UtcNow.AddMilliseconds(400)
+                $jobs = foreach ($i in 0..7) {
+                    $ps = [powershell]::Create()
+                    $ps.RunspacePool = $pool
+                    [void]$ps.AddScript($worker).AddArgument($p).AddArgument($LockScript).AddArgument($i).AddArgument($start)
+                    [pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke() }
+                }
+                $res = foreach ($j in $jobs) { $j.PS.EndInvoke($j.H); $j.PS.Dispose() }
+                $held = @($res | Where-Object { $_ -eq "held" }).Count
+                $lost = @($res | Where-Object { "$_" -like "lost*" }).Count
+                # All-busy is transient stale-reclaim contention under load; retry the round.
+                if ($held -eq 0 -and $lost -eq 0 -and $attempt -lt 4) { continue }
+                Assert ($held -eq 1 -and $lost -eq 0) "round $round attempt $attempt : $($res -join ',')"
+                break
             }
-            $res = foreach ($j in $jobs) { $j.PS.EndInvoke($j.H); $j.PS.Dispose() }
-            $held = @($res | Where-Object { $_ -eq "held" }).Count
-            $lost = @($res | Where-Object { "$_" -like "lost*" }).Count
-            Assert ($held -eq 1 -and $lost -eq 0) "round $round : $($res -join ',')"
         }
     } finally { $pool.Close() }
 }

@@ -60,6 +60,7 @@ $ComposeFile = "docker-compose.local-prod.yml"
 $ProjectName = "seim-localprod"
 $EnvFile = ".env.local-prod"
 $CaddyHttpPort = if ($env:CADDY_HTTP_PORT) { $env:CADDY_HTTP_PORT } else { "8020" }
+$CaddyAltPort = if ($env:CADDY_ALT_PORT) { $env:CADDY_ALT_PORT } else { "8021" }
 $HealthUrl = "http://localhost:${CaddyHttpPort}/health/live/"
 $FinalHealthUrl = "http://localhost:${CaddyHttpPort}/health/"
 $LockRepo = "SEIM"
@@ -232,7 +233,15 @@ function Invoke-PreMigrateDbBackup([string]$Project, [string]$Compose, [string]$
         $verr = if (Test-Path $listErr) { Get-Content $listErr -Raw } else { "" }
         throw "pg_restore --list failed (exit $($verifyProc.ExitCode)); dump not verified, migrate aborted: $verr"
     }
-    $toc = if (Test-Path $listOut) { Get-Content $listOut -Raw } else { "" }
+    # Brief settle: file redirects can briefly appear empty under harness load.
+    $toc = ""
+    for ($tocAttempt = 1; $tocAttempt -le 5; $tocAttempt++) {
+        if (Test-Path $listOut) {
+            $toc = Get-Content $listOut -Raw -ErrorAction SilentlyContinue
+            if ($toc -and $toc.Trim().Length -ge 1) { break }
+        }
+        Start-Sleep -Milliseconds (40 * $tocAttempt)
+    }
     if (-not $toc -or $toc.Trim().Length -lt 1) {
         throw "pg_restore --list produced empty TOC; dump not verified, migrate aborted"
     }
@@ -393,14 +402,95 @@ function Invoke-BlueGreenRollout(
     }
 }
 
+function Get-CaddyHostPorts {
+    # Host ports Caddy publishes (see docker-compose.local-prod.yml).
+    return @($CaddyHttpPort, $CaddyAltPort) | Where-Object { $_ -and "$_" -match '^\d+$' } | Select-Object -Unique
+}
+
+function Get-ContainersPublishingHostPorts([string[]]$Ports) {
+    # Prefer docker ps publish filters over hard-coded container names (cutover-safe).
+    $ids = [System.Collections.Generic.List[string]]::new()
+    foreach ($port in $Ports) {
+        $found = & docker ps -q --filter "publish=$port" 2>$null
+        foreach ($line in @($found)) {
+            $id = if ($null -eq $line) { "" } else { "$line".Trim() }
+            if ($id -and -not $ids.Contains($id)) { $ids.Add($id) }
+        }
+    }
+    return @($ids)
+}
+
+function Stop-PortOwnersForHandoff([string[]]$ContainerIds) {
+    # Narrow window: stop only the current host-port owners (do not rm; volumes untouched).
+    $stopped = [System.Collections.Generic.List[string]]::new()
+    foreach ($id in $ContainerIds) {
+        if (-not $id) { continue }
+        Write-Host "Releasing host ports held by container $id (stop only; kept for rollback)"
+        $code = Invoke-Bounded @("stop", $id) 60 "docker stop $id (caddy port handoff)"
+        if ($null -eq $code) { throw "docker stop $id timed out during caddy port handoff" }
+        if ($code -ne 0) { throw "docker stop $id failed during caddy port handoff (exit $code)" }
+        $stopped.Add($id)
+    }
+    return @($stopped)
+}
+
+function Restore-PortOwners([string[]]$ContainerIds) {
+    # Bring previous port owners back (same container + published ports). Never touches volumes.
+    foreach ($id in $ContainerIds) {
+        if (-not $id) { continue }
+        Write-Host "Restoring previous port owner container $id"
+        $code = Invoke-Bounded @("start", $id) 60 "docker start $id (caddy handoff rollback)"
+        if ($null -eq $code -or $code -ne 0) {
+            Write-Host "::error::Failed to restore port owner $id after caddy handoff failure (exit $code)"
+        }
+    }
+}
+
 function Invoke-CaddyUp([string[]]$ProfileArgs, [int]$UpTimeout, [int]$WaitTimeout) {
-    # Publish host :8020 before old web host bindings go away during rollout.
-    Write-Step "Starting caddy (host port $CaddyHttpPort) so traffic keeps flowing"
-    $proxyArgs = @("compose", "-p", $ProjectName, "-f", $ComposeFile, "--env-file", $EnvFile) + $ProfileArgs + @(
-        "up", "-d", "--no-build", "--remove-orphans", "--wait", "--wait-timeout", "$WaitTimeout", "caddy")
-    $proxyExit = Invoke-Bounded $proxyArgs $UpTimeout "compose up caddy"
-    if ($null -eq $proxyExit) { throw "compose up caddy timed out after ${UpTimeout}s" }
-    if ($proxyExit -ne 0) { throw "compose up caddy failed (exit $proxyExit)" }
+    # Safe cutover: new web is already healthy on the internal network. Free Caddy's host
+    # ports only if a non-caddy container still publishes them, then `up --no-deps --wait`
+    # (never --remove-orphans here — that can delete unrelated services). On failure,
+    # restart the previous port owners so the site returns as it was.
+    $ports = @(Get-CaddyHostPorts)
+    Write-Step "Starting caddy (host ports $($ports -join ', ')) with port handoff"
+    $caddyIds = @(Get-ComposeServiceIds $ProjectName $ComposeFile $EnvFile "caddy")
+    $publishers = @(Get-ContainersPublishingHostPorts -Ports $ports)
+    $blockers = @($publishers | Where-Object { $_ -and ($caddyIds -notcontains $_) })
+    $stoppedForHandoff = @()
+    if ($blockers.Count -gt 0) {
+        Write-Host ("Port conflict before caddy up: {0} (releasing, then --no-deps)" -f ($blockers -join ', '))
+        $stoppedForHandoff = @(Stop-PortOwnersForHandoff -ContainerIds $blockers)
+    } else {
+        Write-Host "No non-caddy publisher on ports $($ports -join ', '); starting caddy with --no-deps"
+    }
+
+    $handoffFailed = $false
+    try {
+        $proxyArgs = @("compose", "-p", $ProjectName, "-f", $ComposeFile, "--env-file", $EnvFile) + $ProfileArgs + @(
+            "up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout", "$WaitTimeout", "caddy")
+        $proxyExit = Invoke-Bounded $proxyArgs $UpTimeout "compose up caddy"
+        if ($null -eq $proxyExit) { throw "compose up caddy timed out after ${UpTimeout}s" }
+        if ($proxyExit -ne 0) { throw "compose up caddy failed (exit $proxyExit)" }
+
+        $newCaddyIds = @(Get-ComposeServiceIds $ProjectName $ComposeFile $EnvFile "caddy")
+        if ($newCaddyIds.Count -eq 0) { throw "compose up caddy reported success but no caddy container id" }
+        Wait-ContainersHealthy -Ids $newCaddyIds -TimeoutSec ([Math]::Min(60, [Math]::Max(15, $WaitTimeout)))
+    } catch {
+        $handoffFailed = $true
+        Write-Host "Caddy handoff failed; rolling back previous port owners" -ForegroundColor Red
+        # Drop a failed/partial caddy so it cannot keep holding the host ports.
+        $partialCaddy = @(Get-ComposeServiceIds $ProjectName $ComposeFile $EnvFile "caddy")
+        foreach ($cid in $partialCaddy) {
+            $null = Invoke-Bounded @("stop", $cid) 60 "docker stop $cid (failed caddy)"
+            $null = Invoke-Bounded @("rm", $cid) 30 "docker rm $cid (failed caddy)"
+        }
+        Restore-PortOwners -ContainerIds $stoppedForHandoff
+        throw
+    } finally {
+        if ($handoffFailed) {
+            Write-Host "Caddy cutover rolled back; deploy must exit non-zero" -ForegroundColor Yellow
+        }
+    }
 }
 
 function Invoke-ProfileTailServices([string[]]$ProfileArgs, [int]$UpTimeout, [int]$WaitTimeout) {
@@ -489,13 +579,14 @@ function Invoke-CodeOnlyRollback([string]$Project, [string]$Compose, [string]$En
         $code = Invoke-Bounded $upArgs $TimeoutSec "compose rollback up"
         if ($null -eq $code -or $code -ne 0) { throw "rollback compose up failed (exit $code)" }
     } else {
-        Invoke-BlueGreenRollout -Project $Project -Compose $Compose -EnvPath $EnvPath -Service "web" -TimeoutSec $TimeoutSec
+        $startCaddy = { Invoke-CaddyUp -ProfileArgs $ProfileArgs -UpTimeout $TimeoutSec -WaitTimeout $TimeoutSec }
+        Invoke-BlueGreenRollout -Project $Project -Compose $Compose -EnvPath $EnvPath -Service "web" -TimeoutSec $TimeoutSec -AfterNewHealthy $startCaddy
         Invoke-BlueGreenRollout -Project $Project -Compose $Compose -EnvPath $EnvPath -Service "celery" -TimeoutSec $TimeoutSec
         Invoke-BeatBounce -Project $Project -Compose $Compose -EnvPath $EnvPath -TimeoutSec $TimeoutSec
-        $proxyArgs = @("compose", "-p", $Project, "-f", $Compose, "--env-file", $EnvPath) + $ProfileArgs + @(
-            "up", "-d", "--no-build", "--wait", "--wait-timeout", "$TimeoutSec", "caddy", "toefl")
-        $code = Invoke-Bounded $proxyArgs $TimeoutSec "compose rollback caddy"
-        if ($null -eq $code -or $code -ne 0) { throw "rollback caddy up failed (exit $code)" }
+        $toeflArgs = @("compose", "-p", $Project, "-f", $Compose, "--env-file", $EnvPath) + $ProfileArgs + @(
+            "up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout", "$TimeoutSec", "toefl")
+        $code = Invoke-Bounded $toeflArgs $TimeoutSec "compose rollback toefl"
+        if ($null -eq $code -or $code -ne 0) { throw "rollback toefl up failed (exit $code)" }
     }
 
     $healthy = $false

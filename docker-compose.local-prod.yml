@@ -325,9 +325,9 @@ services:
       web:
         condition: service_healthy
     mem_limit: ${CADDY_MEM_LIMIT:-128m}
-    # BusyBox wget is in caddy:2.8-alpine (unlike distroless cloudflared, which has no shell wget).
+    # BusyBox wget is at /usr/bin/wget in caddy:2.8-alpine (unlike distroless cloudflared, which has no shell wget).
     healthcheck:
-      test: ["CMD", "/bin/wget", "-q", "--spider", "http://127.0.0.1:8000/health/live/"]
+      test: ["CMD", "/usr/bin/wget", "-q", "--spider", "http://127.0.0.1:8000/health/live/"]
       interval: 15s
       timeout: 5s
       retries: 3

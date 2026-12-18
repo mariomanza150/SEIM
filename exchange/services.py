@@ -181,11 +181,14 @@ class ApplicationService:
         When updating an existing application via the API, pass ``exclude_application``
         so the row being edited does not count as a duplicate of itself.
         """
+        # Block another submit while any non-terminal pipeline app exists
+        # (seat-holding statuses plus waitlist). Draft / rejected / cancelled ok.
+        blocking = frozenset(SEAT_HOLDING_APPLICATION_STATUS_NAMES) | {"waitlist"}
         qs = Application.objects.filter(
             student=user,
             program=program,
             withdrawn=False,
-            status__name__in=["submitted", "under_review", "waitlist"],
+            status__name__in=blocking,
         )
         if exclude_application is not None:
             qs = qs.exclude(pk=exclude_application.pk)
@@ -221,11 +224,8 @@ class ApplicationService:
         }
 
     @staticmethod
-    @transaction.atomic
-    def submit_application(application: Application, user: User) -> Application:
-        """Submit an application (draft -> submitted) with eligibility and single active check."""
-        if application.status.name != "draft":
-            raise ValueError("Only draft applications can be submitted.")
+    def _validate_host_and_eligibility(application: Application) -> None:
+        """Host destination + eligibility gates shared by submit and status→submitted."""
         from exchange.models import validate_application_host_destination
 
         host_errors = validate_application_host_destination(
@@ -237,6 +237,19 @@ class ApplicationService:
                 "Host destination incomplete or inconsistent:\n- "
                 + "\n- ".join(messages)
             )
+        ApplicationService.capture_eligibility_snapshot(application)
+        ApplicationService.check_eligibility(
+            application.student,
+            application.program,
+            application=application,
+        )
+
+    @staticmethod
+    @transaction.atomic
+    def submit_application(application: Application, user: User) -> Application:
+        """Submit an application (draft -> submitted) with eligibility and single active check."""
+        if application.status.name != "draft":
+            raise ValueError("Only draft applications can be submitted.")
         from exchange.lifecycle_requirements import (
             is_student_only_actor,
             student_submit_field_errors,
@@ -246,13 +259,14 @@ class ApplicationService:
             field_errors = student_submit_field_errors(application)
             if field_errors:
                 raise ValueError(field_errors[0])
-        ApplicationService.capture_eligibility_snapshot(application)
-        ApplicationService.check_eligibility(
+        ApplicationService._validate_host_and_eligibility(application)
+        # Duplicate seat check is against the application's student, not the caller
+        # (coordinators/admins may submit on a student's behalf).
+        if not ApplicationService.can_submit_application(
             application.student,
             application.program,
-            application=application,
-        )
-        if not ApplicationService.can_submit_application(user, application.program):
+            exclude_application=application,
+        ):
             raise ValueError("You already have an active application for this program.")
 
         program = Program.objects.select_for_update().get(pk=application.program_id)
@@ -371,7 +385,23 @@ class ApplicationService:
         application: Application, user: User, new_status_name: str
     ) -> Application:
         """Transition application status with role validation."""
-        from django.utils import timezone
+        # Check if status exists first (will raise DoesNotExist if not)
+        new_status = ApplicationStatus.objects.get(name=new_status_name)
+
+        # Then check permissions
+        if not ApplicationService.can_transition_status(
+            user, application, new_status_name
+        ):
+            raise ValueError("You do not have permission to perform this transition.")
+
+        # draft → submitted must share capacity/waitlist (+ eligibility) with POST …/submit/,
+        # including when the program has a workflow (submit_application drives workflow actions).
+        if new_status_name == "submitted" and application.status.name == "draft":
+            return ApplicationService.submit_application(application, user)
+
+        # Non-draft → submitted (e.g. coordinator) still requires host + eligibility.
+        if new_status_name == "submitted":
+            ApplicationService._validate_host_and_eligibility(application)
 
         # Workflow-aware: if the program has a workflow, route through runtime actions.
         if getattr(application.program, "workflow_version_id", None):
@@ -383,47 +413,7 @@ class ApplicationService:
             application.refresh_from_db()
             return application
 
-        # Check if status exists first (will raise DoesNotExist if not)
-        new_status = ApplicationStatus.objects.get(name=new_status_name)
-
-        # Then check permissions
-        if not ApplicationService.can_transition_status(
-            user, application, new_status_name
-        ):
-            raise ValueError("You do not have permission to perform this transition.")
-
-        if new_status_name == "submitted":
-            from exchange.lifecycle_requirements import (
-                is_student_only_actor,
-                student_submit_field_errors,
-            )
-            from exchange.models import validate_application_host_destination
-
-            host_errors = validate_application_host_destination(
-                application, require_complete=True
-            )
-            if host_errors:
-                messages = [str(msg) for msg in host_errors.values() if msg]
-                raise ValueError(
-                    "Host destination incomplete or inconsistent:\n- "
-                    + "\n- ".join(messages)
-                )
-            if is_student_only_actor(user):
-                field_errors = student_submit_field_errors(application)
-                if field_errors:
-                    raise ValueError(field_errors[0])
-            ApplicationService.check_eligibility(
-                application.student,
-                application.program,
-                application=application,
-            )
-
         application.status = new_status
-
-        # Set submitted_at timestamp when transitioning to submitted status
-        if new_status_name == "submitted" and application.submitted_at is None:
-            application.submitted_at = timezone.now()
-
         application.save()
         TimelineEvent.objects.create(
             application=application,

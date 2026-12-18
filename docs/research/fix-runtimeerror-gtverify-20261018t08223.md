@@ -2,7 +2,7 @@
 
 ### What Was Checked
 - **GlitchTip Issue & Error Event:**
-  - Issue: `http://100.64.255.70:8002/local-ai-stack/issues/55` (project: `seim`, 1 event, last seen `2026-10-18T08:22:56.328Z`).
+  - Issue: `http://<observability-host>:8002/local-ai-stack/issues/55` (project: `seim`, 1 event, last seen `2026-10-18T08:22:56.328Z`).
   - Error: `RuntimeError: gtverify-20261018T082237Z seim backend test error` originating from `<stdin>:11 in <module>`.
   - Origin: Automatically filed by Bea (Bug Reporter) from GlitchTip without triage.
 - **Observability Configuration & Codebase Files:**
@@ -19,12 +19,12 @@
   - Bea's bug-reporting bot ingested the event from GlitchTip issue #55 and created the ticket because automated triage did not respond.
   - In `core/observability.py`, edge case handling is intact: empty or `None` DSNs disable Sentry cleanly without throwing exceptions (`test_init_sentry_is_noop_without_dsn`), while `scrub_event` and `scrub_log` gracefully handle `None` hints, missing attributes, and unprintable objects.
 - **Architectural & Stakeholder Alignment:**
-  - Mario's explicit decision confirms: *"Resolve the GlitchTip issue and close the ticket as an expected synthetic verification event."*
+  - Owner decision confirms: *"Resolve the GlitchTip issue and close the ticket as an expected synthetic verification event."*
 
 ### What Should Change
 - **No Code Changes Required:**
   - No code changes are needed in `core/observability.py`, `seim/settings/production.py`, `docs/environment_variables.md`, or test files (`tasks: []`).
   - Synthetic test errors (`gtverify-*`) should not be suppressed in `scrub_event` or `before_send`, as doing so would invalidate future verification runs.
 - **Action Items (Operational / Triage):**
-  - Mark GlitchTip issue #55 (`http://100.64.255.70:8002/local-ai-stack/issues/55`) as resolved in GlitchTip.
+  - Mark GlitchTip issue #55 (`http://<observability-host>:8002/local-ai-stack/issues/55`) as resolved in GlitchTip.
   - Close this ticket as an expected synthetic verification event with no code deployed to `testing` or `main`.
