@@ -190,7 +190,15 @@ function Invoke-PreMigrateDbBackup([string]$Project, [string]$Compose, [string]$
     if (-not (Test-Path $outFile)) {
         throw "pg_dump verification failed: dump file missing at $outFile"
     }
-    $dumpSize = (Get-Item -LiteralPath $outFile).Length
+    # Brief settle: Start-Process RedirectStandardOutput drains via an async pipe; under
+    # harness load Get-Item can observe 0 bytes before the drain finishes (same class as TOC).
+    # Still requires dumpSize >= DbBackupMinBytes — this only waits for the redirect to land.
+    $dumpSize = 0
+    for ($dumpAttempt = 1; $dumpAttempt -le 8; $dumpAttempt++) {
+        $dumpSize = (Get-Item -LiteralPath $outFile).Length
+        if ($dumpSize -ge $DbBackupMinBytes) { break }
+        Start-Sleep -Milliseconds (50 * $dumpAttempt)
+    }
     Write-Host "pg_dump size: $dumpSize bytes (minimum $DbBackupMinBytes)"
     if ($dumpSize -lt $DbBackupMinBytes) {
         throw "pg_dump verification failed: dump size $dumpSize bytes is below minimum $DbBackupMinBytes (SEIM_DB_BACKUP_MIN_BYTES)"
