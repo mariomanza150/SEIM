@@ -808,7 +808,9 @@ try {
         $smokeTimeout = Get-StepTimeout $SmokeTimeoutSec "stack smoke test"
         Write-Step "Smoke-testing running stack (compose exec check --deploy + health URLs)"
         $smokeScript = Join-Path $PSScriptRoot "smoke-local-prod-image.ps1"
-        $smokeProc = Start-Process -FilePath "pwsh" -ArgumentList @(
+        # Prefer pwsh; fall back to Windows PowerShell 5.1 when PowerShell 7 is not installed.
+        $smokeShell = if (Get-Command pwsh -ErrorAction SilentlyContinue) { "pwsh" } else { "powershell" }
+        $smokeProc = Start-Process -FilePath $smokeShell -ArgumentList @(
             "-NoProfile", "-File", $smokeScript,
             "-Project", $ProjectName,
             "-ComposeFile", $ComposeFile,
