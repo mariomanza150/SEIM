@@ -2,11 +2,18 @@
 # docker-compose.yml (avoids orphan warnings and accidental mixing with dev/test profiles).
 name: seim-localprod
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   db:
-    image: postgres:15-alpine
+    image: postgres:15.20-alpine
     container_name: seim-db-local-prod
     restart: unless-stopped
+    logging: *default-logging
     environment:
       POSTGRES_DB: seim_prod
       POSTGRES_USER: seimuser
@@ -15,6 +22,10 @@ services:
       - postgres_prod_data:/var/lib/postgresql/data
     networks:
       - seim-prod-network
+    # Caps survive ``git reset --hard`` deploys (live ``docker update`` does not).
+    mem_limit: ${DB_MEM_LIMIT:-512m}
+    mem_reservation: ${DB_MEM_RESERVATION:-128m}
+    cpus: ${DB_CPUS:-1.0}
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U seimuser -d seim_prod"]
       interval: 10s
@@ -22,9 +33,10 @@ services:
       retries: 5
 
   redis:
-    image: redis:7.2-alpine
+    image: redis:7.2.17-alpine
     container_name: seim-redis-local-prod
     restart: unless-stopped
+    logging: *default-logging
     command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-redis123}
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-redis123}
@@ -32,13 +44,60 @@ services:
       - redis_prod_data:/data
     networks:
       - seim-prod-network
+    mem_limit: ${REDIS_MEM_LIMIT:-128m}
+    mem_reservation: ${REDIS_MEM_RESERVATION:-32m}
+    cpus: ${REDIS_CPUS:-0.25}
     healthcheck:
       test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
 
+  # One-shot schema apply. Deploy runs this after pg_dump and before web/celery rollout.
+  #   docker compose -p seim-localprod -f docker-compose.local-prod.yml --env-file .env.local-prod run --rm migrate
+  migrate:
+    # Tag comes from LOCAL_REGISTRY + SEIM_IMAGE_TAG (deploy sets the git SHA).
+    image: ${LOCAL_REGISTRY:-127.0.0.1:5000}/seim-app:${SEIM_IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
+      args:
+        VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
+        VITE_SENTRY_ENVIRONMENT: ${VITE_SENTRY_ENVIRONMENT:-${SENTRY_ENVIRONMENT:-local-prod}}
+        VITE_SENTRY_RELEASE: ${SENTRY_RELEASE:-${GIT_COMMIT:-}}
+        VITE_SENTRY_SAMPLE_RATE: ${VITE_SENTRY_SAMPLE_RATE:-1.0}
+        VITE_SENTRY_TRACES_SAMPLE_RATE: ${VITE_SENTRY_TRACES_SAMPLE_RATE:-0.05}
+        VITE_SENTRY_LOGS_LEVEL: ${VITE_SENTRY_LOGS_LEVEL:-warn}
+        GIT_COMMIT: ${GIT_COMMIT:-}
+    env_file:
+      - .env.local-prod
+    profiles: ["migrate"]
+    restart: "no"
+    logging: *default-logging
+    command: ["python", "manage.py", "migrate", "--noinput"]
+    networks:
+      - seim-prod-network
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      - DJANGO_SETTINGS_MODULE=seim.settings.production
+      - DJANGO_ENV=production
+      - DEBUG=False
+      - SECRET_KEY=${SECRET_KEY:-your-secret-key-change-me-in-real-production}
+      - DJANGO_ALLOWED_HOSTS=${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1}
+      - DATABASE_URL=postgresql://seimuser:${DB_PASSWORD:-changeme123}@db:5432/seim_prod
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-redis123}@redis:6379/0
+      # Settings import requires the Celery broker/backend even for a one-shot migrate.
+      - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD:-redis123}@redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://:${REDIS_PASSWORD:-redis123}@redis:6379/0
+      - SECURE_SSL_REDIRECT=False
+
+  # Static: CompressedManifestStaticFilesStorage (hashed filenames in production settings).
+  # Do NOT mount a shared volume over STATIC_ROOT — each web replica collectstatics into its own
+  # container image FS so blue-green old+new backends do not serve mismatched asset hashes via Caddy.
   web:
+    image: ${LOCAL_REGISTRY:-127.0.0.1:5000}/seim-app:${SEIM_IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: Dockerfile.prod
@@ -52,18 +111,16 @@ services:
         VITE_SENTRY_TRACES_SAMPLE_RATE: ${VITE_SENTRY_TRACES_SAMPLE_RATE:-0.05}
         VITE_SENTRY_LOGS_LEVEL: ${VITE_SENTRY_LOGS_LEVEL:-warn}
         GIT_COMMIT: ${GIT_COMMIT:-}
-    container_name: seim-web-local-prod
+    # No container_name / host ports: Caddy publishes 8020/8021 and blue-green scale needs unique names.
     env_file:
       - .env.local-prod
     restart: unless-stopped
-    # See scripts/local-prod-web-entry.sh — waits for Compose DNS + Postgres TCP before migrate.
+    logging: *default-logging
+    # See scripts/local-prod-web-entry.sh — waits for Postgres TCP, collectstatic, then gunicorn.
+    # Migrations: ``migrate`` service. collectstatic runs on every start before gunicorn
+    # (WhiteNoise indexes STATIC_ROOT at worker start; do not mount a volume over staticfiles).
     command: ["bash", "/app/scripts/local-prod-web-entry.sh"]
-    # Published ports avoid clashing with dev compose (``web`` uses host 8001). Use 8020/8021 for local-prod.
-    ports:
-      - "8020:8000"
-      - "8021:8000"
     volumes:
-      - static_prod_volume:/app/staticfiles
       - media_prod_volume:/app/media
       - logs_prod_volume:/app/logs
     networks:
@@ -73,6 +130,17 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    labels:
+      - autoheal=true
+    mem_limit: ${WEB_MEM_LIMIT:-768m}
+    mem_reservation: ${WEB_MEM_RESERVATION:-384m}
+    cpus: ${WEB_CPUS:-2.0}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health/live/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
     environment:
       - DJANGO_SETTINGS_MODULE=seim.settings.production
       - DJANGO_ENV=production
@@ -83,11 +151,12 @@ services:
       - SERVE_MEDIA=1
       - DISABLE_PAGE_CACHE_MIDDLEWARE=1
       # Playwright against :8020 issues hundreds of JWT/profile calls; keep prod-like
-      # throttles off for this local stack (also gated in production.py via ALLOW_ANY_HOST).
+      # throttles off for this local stack via DISABLE_THROTTLE_E2E only.
       - DISABLE_THROTTLE_E2E=1
       - SECRET_KEY=${SECRET_KEY:-your-secret-key-change-me-in-real-production}
-      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost,127.0.0.1,0.0.0.0,host.docker.internal,.ts.net}
-      - ALLOW_ANY_HOST=${ALLOW_ANY_HOST:-1}
+      # Explicit hosts only — ALLOW_ANY_HOST / * are rejected by production settings.
+      # Override via CORS_ALLOWED_ORIGINS / CSRF_TRUSTED_ORIGINS / DJANGO_ALLOWED_HOSTS in .env.local-prod.
+      - DJANGO_ALLOWED_HOSTS=${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,0.0.0.0,host.docker.internal,.ts.net}
       - DATABASE_URL=postgresql://seimuser:${DB_PASSWORD:-changeme123}@db:5432/seim_prod
       - REDIS_URL=redis://:${REDIS_PASSWORD:-redis123}@redis:6379/0
       - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD:-redis123}@redis:6379/0
@@ -97,11 +166,11 @@ services:
       - CSRF_COOKIE_SECURE=False
       - SECURE_HSTS_SECONDS=0
       # TLS terminators (Cloudflare Tunnel / Tailscale Serve) proxy HTTP to this container.
-      # Backend is plain HTTP: ``http://127.0.0.1:8020`` — not https://.
+      # Backend is plain HTTP on the published host ports — not https://.
       - USE_TLS_PROXY_HEADERS=1
       - USE_REQUEST_HOST_FOR_SITE=1
-      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-http://localhost:8020,http://127.0.0.1:8020,http://localhost:8021,http://127.0.0.1:8021,http://host.docker.internal:8020,https://desktop-kg5i7pt.tail4dc6e5.ts.net}
-      - CSRF_TRUSTED_ORIGINS=${CSRF_TRUSTED_ORIGINS:-http://localhost:8020,http://127.0.0.1:8020,http://localhost:8021,http://127.0.0.1:8021,http://host.docker.internal:8020,https://desktop-kg5i7pt.tail4dc6e5.ts.net,https://*.trycloudflare.com,https://*.cfargotunnel.com}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-http://localhost:8020,http://127.0.0.1:8020,http://localhost:8021,http://127.0.0.1:8021,http://host.docker.internal:8020}
+      - CSRF_TRUSTED_ORIGINS=${CSRF_TRUSTED_ORIGINS:-http://localhost:8020,http://127.0.0.1:8020,http://localhost:8021,http://127.0.0.1:8021,http://host.docker.internal:8020,https://*.trycloudflare.com,https://*.cfargotunnel.com}
       - TOEFL_API_BASE_URL=${TOEFL_API_BASE_URL:-http://toefl:5000}
       - TOEFL_API_KEY=${TOEFL_API_KEY:-toefl-api-key-change-me}
       - TOEFL_SIGNING_SECRET=${TOEFL_SIGNING_SECRET:-toefl-signing-secret-change-me}
@@ -111,6 +180,7 @@ services:
       - TOEFL_DEFAULT_EXAM_CODE=${TOEFL_DEFAULT_EXAM_CODE:-director_extracted}
 
   celery:
+    image: ${LOCAL_REGISTRY:-127.0.0.1:5000}/seim-app:${SEIM_IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: Dockerfile.prod
@@ -124,11 +194,12 @@ services:
         VITE_SENTRY_TRACES_SAMPLE_RATE: ${VITE_SENTRY_TRACES_SAMPLE_RATE:-0.05}
         VITE_SENTRY_LOGS_LEVEL: ${VITE_SENTRY_LOGS_LEVEL:-warn}
         GIT_COMMIT: ${GIT_COMMIT:-}
-    container_name: seim-celery-local-prod
+    # No container_name: scaled during blue-green rollout (see deploy-local-prod.ps1).
     env_file:
       - .env.local-prod
     restart: unless-stopped
-    command: celery -A seim worker --loglevel=info --concurrency=2
+    logging: *default-logging
+    command: bash -c "/app/scripts/wait-for-redis.sh && celery -A seim worker --loglevel=info --concurrency=2"
     volumes:
       - media_prod_volume:/app/media
       - logs_prod_volume:/app/logs
@@ -139,6 +210,11 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    labels:
+      - autoheal=true
+    mem_limit: ${CELERY_MEM_LIMIT:-768m}
+    mem_reservation: ${CELERY_MEM_RESERVATION:-384m}
+    cpus: ${CELERY_CPUS:-1.5}
     healthcheck:
       test: ["CMD-SHELL", "celery inspect ping -d celery@$$HOSTNAME"]
       interval: 10s
@@ -151,14 +227,14 @@ services:
       - DEBUG=False
       - LOG_FILE=/app/logs/celery.log
       - SECRET_KEY=${SECRET_KEY:-your-secret-key-change-me-in-real-production}
-      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost,127.0.0.1,0.0.0.0,host.docker.internal,.ts.net}
-      - ALLOW_ANY_HOST=${ALLOW_ANY_HOST:-1}
+      - DJANGO_ALLOWED_HOSTS=${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,0.0.0.0,host.docker.internal,.ts.net}
       - DATABASE_URL=postgresql://seimuser:${DB_PASSWORD:-changeme123}@db:5432/seim_prod
       - REDIS_URL=redis://:${REDIS_PASSWORD:-redis123}@redis:6379/0
       - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD:-redis123}@redis:6379/0
       - CELERY_RESULT_BACKEND=redis://:${REDIS_PASSWORD:-redis123}@redis:6379/0
 
   celery-beat:
+    image: ${LOCAL_REGISTRY:-127.0.0.1:5000}/seim-app:${SEIM_IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: Dockerfile.prod
@@ -176,7 +252,8 @@ services:
     env_file:
       - .env.local-prod
     restart: unless-stopped
-    command: celery -A seim beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+    logging: *default-logging
+    command: bash -c "/app/scripts/wait-for-redis.sh && celery -A seim beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler"
     volumes:
       - logs_prod_volume:/app/logs
     networks:
@@ -186,6 +263,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    mem_limit: ${CELERY_BEAT_MEM_LIMIT:-384m}
+    mem_reservation: ${CELERY_BEAT_MEM_RESERVATION:-160m}
+    cpus: ${CELERY_BEAT_CPUS:-0.5}
     healthcheck:
       test: ["CMD-SHELL", "celery status > /dev/null 2>&1 || exit 1"]
       interval: 15s
@@ -198,8 +278,7 @@ services:
       - DEBUG=False
       - LOG_FILE=/app/logs/celery-beat.log
       - SECRET_KEY=${SECRET_KEY:-your-secret-key-change-me-in-real-production}
-      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost,127.0.0.1,0.0.0.0,host.docker.internal,.ts.net}
-      - ALLOW_ANY_HOST=${ALLOW_ANY_HOST:-1}
+      - DJANGO_ALLOWED_HOSTS=${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,0.0.0.0,host.docker.internal,.ts.net}
       - DATABASE_URL=postgresql://seimuser:${DB_PASSWORD:-changeme123}@db:5432/seim_prod
       - REDIS_URL=redis://:${REDIS_PASSWORD:-redis123}@redis:6379/0
       - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD:-redis123}@redis:6379/0
@@ -207,17 +286,22 @@ services:
 
 
   toefl:
+    image: ${LOCAL_REGISTRY:-127.0.0.1:5000}/seim-toefl:${SEIM_IMAGE_TAG:-local}
     build:
       context: ${TOEFL_CONTEXT:-../toefl-practice}
       dockerfile: Dockerfile
     container_name: seim-toefl-local-prod
     restart: unless-stopped
+    logging: *default-logging
     ports:
       - "5020:5000"
     volumes:
       - toefl_sessions_prod:/app/data/sessions
     networks:
       - seim-prod-network
+    mem_limit: ${TOEFL_MEM_LIMIT:-256m}
+    mem_reservation: ${TOEFL_MEM_RESERVATION:-64m}
+    cpus: ${TOEFL_CPUS:-0.5}
     environment:
       - SECRET_KEY=${TOEFL_SECRET_KEY:-toefl-secret-key-change-me}
       - API_KEY=${TOEFL_API_KEY:-toefl-api-key-change-me}
@@ -226,13 +310,37 @@ services:
       - PUBLIC_BASE_URL=${TOEFL_PUBLIC_BASE_URL:-http://localhost:5020}
       - APPLICATION_ROOT=${TOEFL_APPLICATION_ROOT:-}
 
+  # Publishes host ports and proxies to Compose DNS name ``web`` (supports scale > 1).
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    ports:
+      - "${CADDY_HTTP_PORT:-8020}:8000"
+      - "${CADDY_ALT_PORT:-8021}:8000"
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      - seim-prod-network
+    depends_on:
+      web:
+        condition: service_healthy
+    mem_limit: ${CADDY_MEM_LIMIT:-128m}
+    # BusyBox wget is at /usr/bin/wget in caddy:2.8-alpine (unlike distroless cloudflared, which has no shell wget).
+    healthcheck:
+      test: ["CMD", "/usr/bin/wget", "-q", "--spider", "http://127.0.0.1:8000/health/live/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
   # Managed Cloudflare Tunnel (Zero Trust token). Dashboard public hostname -> http://web:8000 (cloudflared runs on seim-prod-network, not in web's netns)
   #   docker compose -p seim-localprod -f docker-compose.local-prod.yml --profile cloudflare --env-file .env.local-prod up -d
   cloudflared:
     image: cloudflare/cloudflared:2026.8.2
     container_name: seim-cloudflared-local-prod
     profiles: ["cloudflare"]
-    command: tunnel --no-autoupdate --protocol http2 run
+    # Metrics /ready for healthcheck (loopback inside the container only).
+    command: tunnel --no-autoupdate --metrics 127.0.0.1:2000 --protocol http2 run
     networks:
       - seim-prod-network
     environment:
@@ -241,14 +349,40 @@ services:
       web:
         condition: service_healthy
     restart: unless-stopped
+    logging: *default-logging
+    mem_limit: ${CLOUDFLARED_MEM_LIMIT:-128m}
+    mem_reservation: ${CLOUDFLARED_MEM_RESERVATION:-32m}
+    cpus: ${CLOUDFLARED_CPUS:-0.25}
+    # Metrics listener is loopback-only; /ready is the tunnel readiness probe.
+    # The image is distroless (no wget/curl); use the built-in ready subcommand.
+    healthcheck:
+      test: ["CMD", "cloudflared", "tunnel", "--metrics", "127.0.0.1:2000", "ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  # Restarts containers labeled autoheal=true when their Docker healthcheck is unhealthy.
+  # Opt-in profile so hosts without Docker socket mount policy can skip it.
+  autoheal:
+    image: willfarrell/autoheal:1.2.0
+    profiles: ["autoheal"]
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      AUTOHEAL_CONTAINER_LABEL: autoheal
+      AUTOHEAL_INTERVAL: ${AUTOHEAL_INTERVAL:-10}
+      AUTOHEAL_START_PERIOD: ${AUTOHEAL_START_PERIOD:-60}
+    volumes:
+      - ${DOCKER_SOCK_PATH:-/var/run/docker.sock}:/var/run/docker.sock
+    mem_limit: ${AUTOHEAL_MEM_LIMIT:-64m}
 
 volumes:
   postgres_prod_data:
     driver: local
   redis_prod_data:
     driver: local
-  static_prod_volume:
-    driver: local
+  # staticfiles are filled by entrypoint collectstatic; do not mount a volume over /app/staticfiles.
   media_prod_volume:
     driver: local
   logs_prod_volume:

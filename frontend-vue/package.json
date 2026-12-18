@@ -12,28 +12,28 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
-    "@bpmn-io/properties-panel": "^3.40.6",
-    "@sentry/vue": "^11.12.0",
-    "axios": "^1.20.0",
+    "@bpmn-io/properties-panel": "^3.60.2",
+    "@sentry/vue": "^11.20.0",
+    "axios": "^1.21.1",
     "bootstrap": "^5.3.9",
     "bootstrap-icons": "^1.13.2",
-    "bpmn-js": "^18.31.0",
-    "bpmn-js-properties-panel": "^5.65.2",
+    "bpmn-js": "^18.33.1",
+    "bpmn-js-properties-panel": "^5.65.4",
     "html2canvas": "^1.4.1",
     "pinia": "^4.1.0",
-    "vue": "^3.5.45",
-    "vue-i18n": "^11.4.20",
+    "vue": "^3.5.46",
+    "vue-i18n": "^11.4.24",
     "vue-router": "^5.5.1"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^6.0.11",
     "@vitest/coverage-v8": "^4.1.10",
     "@vue/test-utils": "^2.6.0",
-    "eslint": "^10.14.0",
+    "eslint": "^10.15.0",
     "jsdom": "^27.4.0",
     "prettier": "^3.10.1",
-    "sass": "^1.107.1",
-    "vite": "^8.3.8",
+    "sass": "^1.108.2",
+    "vite": "^8.4.0",
     "vitest": "^4.0.18"
   }
 }

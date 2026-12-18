@@ -11,6 +11,9 @@ from pathlib import Path
 import environ
 
 from core.branding import DEFAULT_INSTITUTION, merge_institution_config
+from core.static_headers import whitenoise_add_headers
+
+from .secret_files import load_secret_file_env
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -18,6 +21,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 # Initialise environment variables
 env = environ.Env()
 environ.Env.read_env(os.path.join(BASE_DIR, ".env"))
+# Docker Compose secrets expose paths via *_FILE; hydrate before env("SECRET_KEY").
+load_secret_file_env()
 
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = env("SECRET_KEY")
@@ -262,6 +267,9 @@ STATICFILES_FINDERS = [
 
 # WhiteNoise configuration for production
 STATICFILES_STORAGE = "whitenoise.storage.CompressedManifestStaticFilesStorage"
+# Default non-hashed max-age is 60s; HTML entry docs (SPA index.html under /static/)
+# must not be cached at all — hashed assets keep immutable forever via Manifest storage.
+WHITENOISE_ADD_HEADERS_FUNCTION = whitenoise_add_headers
 
 # Default primary key field type
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
@@ -425,26 +433,44 @@ SPECTACULAR_SETTINGS = {
 # CORS Configuration (environment-specific - see development.py and production.py)
 CORS_ALLOW_CREDENTIALS = True
 
-# Celery Configuration
+# Celery Configuration — JSON only (no pickle). Drain any in-flight pickled
+# tasks before deploying a worker that rejects non-JSON content.
 CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
 CELERY_TIMEZONE = "UTC"
+# Retry broker connect on worker/beat startup (Compose/stack restarts; Celery 6+).
+# Backoff is built-in; max_retries bounds wait (~tens of seconds with default timeout).
+CELERY_BROKER_CONNECTION_RETRY = True
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+CELERY_BROKER_CONNECTION_MAX_RETRIES = env.int(
+    "CELERY_BROKER_CONNECTION_MAX_RETRIES", default=30
+)
+CELERY_BROKER_CONNECTION_TIMEOUT = env.float(
+    "CELERY_BROKER_CONNECTION_TIMEOUT", default=5.0
+)
+CELERY_BROKER_TRANSPORT_OPTIONS = {
+    "socket_connect_timeout": env.int(
+        "CELERY_BROKER_SOCKET_CONNECT_TIMEOUT", default=5
+    ),
+    "socket_timeout": env.int("CELERY_BROKER_SOCKET_TIMEOUT", default=5),
+    "retry_on_timeout": True,
+}
 
 # Security Settings
 SECURE_BROWSER_XSS_FILTER = True
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = "DENY"
 
-# Redis Cache Configuration
+# Redis Cache Configuration — JSON serializer (no pickle). Values must be
+# JSON-serializable; full-page HttpResponse caching is not supported.
 CACHES = {
     "default": {
         "BACKEND": "django_redis.cache.RedisCache",
         "LOCATION": "redis://redis:6379/1",
         "OPTIONS": {
             "CLIENT_CLASS": "django_redis.client.DefaultClient",
-            # Use PickleSerializer to support caching of HttpResponse objects (required for cache_page)
-            "SERIALIZER": "django_redis.serializers.pickle.PickleSerializer",
+            "SERIALIZER": "django_redis.serializers.json.JSONSerializer",
         },
         "TIMEOUT": 300,  # Default: 5 minutes
     }
@@ -454,9 +480,12 @@ CRISPY_ALLOWED_TEMPLATE_PACKS = "bootstrap5"
 CRISPY_TEMPLATE_PACK = "bootstrap5"
 
 # Virus Scanner Configuration
+# Development/test default to mock. Production settings re-resolve via
+# seim.settings.virus_scanner.resolve_virus_scanner_type (fail closed).
 VIRUS_SCANNER_TYPE = env(
     "VIRUS_SCANNER_TYPE", default="mock"
 )  # Options: 'clamav', 'clamav_cli', 'mock'
+VIRUS_SCANNER_ALLOW_MOCK = env.bool("VIRUS_SCANNER_ALLOW_MOCK", default=False)
 VIRUS_SCANNER_CONFIG = {
     "socket_path": env("VIRUS_SCANNER_SOCKET_PATH", default=None),
     "host": env("VIRUS_SCANNER_HOST", default="localhost"),
@@ -481,6 +510,9 @@ CHANNEL_LAYERS = {
 # WebSocket Configuration
 WEBSOCKET_ENABLED = env.bool("WEBSOCKET_ENABLED", default=True)
 WEBSOCKET_RECONNECT_INTERVAL = env.int("WEBSOCKET_RECONNECT_INTERVAL", default=5000)
+# Deprecated: allow JWT in ?token= query string. Prefer Sec-WebSocket-Protocol.
+# Set to 0/false after clients are upgraded.
+WEBSOCKET_ALLOW_QUERY_JWT = env.bool("WEBSOCKET_ALLOW_QUERY_JWT", default=True)
 
 # Feature Flags
 FEATURE_FLAGS = {
@@ -574,6 +606,22 @@ WAGTAILAPI_SEARCH_ENABLED = True
 # Media files configuration for Wagtail
 MEDIA_ROOT = BASE_DIR / "media"
 MEDIA_URL = "/media/"
+
+# Public CMS/Wagtail image trees remain readable without auth.
+# Everything else under MEDIA_URL is ACL-checked by ``core.media_views.serve_media``.
+MEDIA_PUBLIC_PREFIXES = (
+    "images/",
+    "original_images/",
+)
+MEDIA_PROTECTED_PREFIXES = (
+    "documents/",
+    "agreement_repository/",
+    "document_templates/",
+    "qa_issues/",
+)
+# When nginx terminates media, Django returns X-Accel-Redirect to this internal URL.
+MEDIA_INTERNAL_URL = "/internal_media/"
+USE_X_ACCEL_REDIRECT = env.bool("USE_X_ACCEL_REDIRECT", default=False)
 
 # Wagtail search backend
 WAGTAILSEARCH_BACKENDS = {

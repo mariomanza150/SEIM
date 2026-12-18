@@ -25,6 +25,7 @@ Welcome to the SEIM (Student Exchange Information Manager) documentation. This c
 
 ### **👨‍💻 Development**
 - **[Developer Guide](developer_guide.md)** - Development workflow, standards, and best practices
+- **[Migrations (expand/contract)](migrations.md)** - Schema change safety and CI gates
 - **[Architecture](architecture.md)** - System design and technical architecture
 - **[Business Rules](business_rules.md)** - Business logic and rules
 - **[Frontend Guide](frontend_guide.md)** - Vue SPA + CMS patterns
@@ -41,6 +42,8 @@ Welcome to the SEIM (Student Exchange Information Manager) documentation. This c
 ### **⚙️ Administration**
 - **[Admin Guide](admin_guide.md)** - System administration and operations
 - **[Deployment Guide](deployment.md)** - AWS Ultra-Lean / Minimum / Recommended profiles + Compose
+- **[Database restore runbook](restore_runbook.md)** - Verified `pg_restore` procedure (local-prod / lean / prod)
+- **[Docker memory budget](docker_memory_budget.md)** - Shared-host ~3–4 GiB SEIM envelope (12 GiB Docker Desktop)
 - **[CMS Restore Guide](notes/CMS_RESTORE_GUIDE.md)** - Wagtail export/import and restore
 - **[Virus Scanner Setup](virus_scanner_setup.md)** - Document scanning configuration
 - **[Selenium Setup](selenium_setup.md)** - Legacy E2E (deprecated; see [e2e_testing_guide.md](e2e_testing_guide.md))

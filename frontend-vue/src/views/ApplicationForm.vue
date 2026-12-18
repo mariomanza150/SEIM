@@ -1,5 +1,6 @@
 <template>
-  <div class="application-form-page">
+  <div class="application-form-page" data-tour="application-form-page">
+    <div data-tour="application-form-header">
     <PageHeader
       :title="isEditMode ? t('applicationFormPage.titleEdit') : t('applicationFormPage.titleNew')"
       :subtitle="isEditMode ? t('applicationFormPage.subtitleEdit') : t('applicationFormPage.subtitleNew')"
@@ -16,6 +17,7 @@
         />
       </template>
     </PageHeader>
+    </div>
 
     <PageStateShell
       :loading="loading"
@@ -177,7 +179,7 @@
                 </div>
 
                 <!-- Program Selection -->
-                <div class="mb-4">
+                <div class="mb-4" data-tour="application-form-program">
                   <label for="program" class="form-label">
                     {{ t('applicationFormPage.programLabel') }} <span class="text-danger">*</span>
                   </label>
@@ -689,7 +691,12 @@
                   {{ dynamicFormLoadError }}
                 </div>
 
-                <div v-else-if="hasDynamicFields" class="mb-4" data-testid="dynamic-form-section">
+                <div
+                  v-else-if="hasDynamicFields"
+                  class="mb-4"
+                  data-testid="dynamic-form-section"
+                  data-tour="application-form-dynamic"
+                >
                   <div class="d-flex align-items-center justify-content-between mb-3">
                     <div>
                       <h5 class="mb-1">{{ t('applicationFormPage.programQuestions') }}</h5>
@@ -931,7 +938,7 @@
                 </div>
 
                 <!-- Actions -->
-                <div class="d-flex justify-content-between">
+                <div class="d-flex justify-content-between" data-tour="application-form-actions">
                   <router-link :to="{ name: 'Applications' }" class="btn btn-outline-secondary" data-testid="cancel-link">
                     <i class="bi bi-x-circle me-2"></i>{{ t('applicationFormPage.cancel') }}
                   </router-link>
@@ -1079,6 +1086,7 @@ import TesterEligibilityOverview from '@/components/qa/TesterEligibilityOverview
 import SearchableSelect from '@/components/SearchableSelect.vue'
 import { spokenLanguageSelectOptions } from '@/utils/spokenLanguageOptions'
 import { findScale, gradeScaleBounds, gradeScalePolicy } from '@/utils/gradeScale'
+import { formatDate as formatCalendarDate, parseLocalDate } from '@/utils/formatters'
 
 const route = useRoute()
 const router = useRouter()
@@ -1712,8 +1720,7 @@ function startOfToday() {
 }
 
 function parseDateOnly(dateString) {
-  if (!dateString) return null
-  return new Date(`${dateString}T00:00:00`)
+  return parseLocalDate(dateString)
 }
 
 function applyProgramContext() {
@@ -1884,7 +1891,10 @@ function initializeDynamicFormValues(schema, responses = {}) {
   dynamicFieldErrors.value = {}
 }
 
+let dynamicFormLoadSeq = 0
+
 async function loadDynamicForm(formTypeId, responses = null) {
+  const seq = ++dynamicFormLoadSeq
   if (!formTypeId) {
     resetDynamicForm()
     return
@@ -1896,13 +1906,16 @@ async function loadDynamicForm(formTypeId, responses = null) {
 
   try {
     const params = {}
-    if (form.value.program) {
-      params.program = form.value.program
+    const expectedProgram = form.value.program
+    if (expectedProgram) {
+      params.program = expectedProgram
     }
     const response = await api.get(
       `/api/application-forms/form-types/${formTypeId}/form_schema/`,
       { params },
     )
+    if (seq !== dynamicFormLoadSeq) return
+    if (String(form.value.program || '') !== String(expectedProgram || '')) return
     dynamicForm.value = {
       ...response.data,
       multi_step: Boolean(response.data.multi_step),
@@ -1911,11 +1924,14 @@ async function loadDynamicForm(formTypeId, responses = null) {
     initializeDynamicFormValues(response.data.schema, responses || {})
     syncStepFromApplicationLayout()
   } catch (err) {
+    if (seq !== dynamicFormLoadSeq) return
     console.error('Failed to load dynamic form schema:', err)
     resetDynamicForm()
     dynamicFormLoadError.value = t('applicationFormPage.dynamicFormLoadFailed')
   } finally {
-    dynamicFormLoading.value = false
+    if (seq === dynamicFormLoadSeq) {
+      dynamicFormLoading.value = false
+    }
   }
 }
 
@@ -2136,35 +2152,36 @@ function validateHostDestinationClient() {
 }
 
 async function handleSubmit() {
+  if (submitting.value) return
   errors.value = {}
   dynamicFormErrors.value = []
-
-  if (!(await persistProfileEligibility())) {
-    errorToast(t('applicationFormPage.toastFixErrors'))
-    return
-  }
-
-  if (!validateHostDestinationClient()) {
-    errorToast(t('applicationFormPage.toastFixErrors'))
-    await scrollToFirstValidationAlert()
-    return
-  }
-
-  if (hasDynamicFields.value) {
-    if (isMultiStep.value && !isLastStep.value) {
-      if (!validateDynamicForm(visibleDynamicFields.value)) {
-        errorToast(t('applicationFormPage.toastFixErrors'))
-        return
-      }
-    } else if (!validateDynamicForm(allVisibleDynamicFields.value)) {
-      errorToast(t('applicationFormPage.toastFixErrors'))
-      return
-    }
-  }
-
+  // Lock early so overlapping clicks during profile/client validation cannot double-create.
   submitting.value = true
 
   try {
+    if (!(await persistProfileEligibility())) {
+      errorToast(t('applicationFormPage.toastFixErrors'))
+      return
+    }
+
+    if (!validateHostDestinationClient()) {
+      errorToast(t('applicationFormPage.toastFixErrors'))
+      await scrollToFirstValidationAlert()
+      return
+    }
+
+    if (hasDynamicFields.value) {
+      if (isMultiStep.value && !isLastStep.value) {
+        if (!validateDynamicForm(visibleDynamicFields.value)) {
+          errorToast(t('applicationFormPage.toastFixErrors'))
+          return
+        }
+      } else if (!validateDynamicForm(allVisibleDynamicFields.value)) {
+        errorToast(t('applicationFormPage.toastFixErrors'))
+        return
+      }
+    }
+
     const useMulti = isMultiStep.value
     const fieldsForPayload = useMulti ? visibleDynamicFields.value : allVisibleDynamicFields.value
     const data = {
@@ -2226,26 +2243,27 @@ async function handleSubmit() {
 }
 
 async function saveDraft() {
+  if (submitting.value) return
   errors.value = {}
   dynamicFormErrors.value = []
+  submitting.value = true
 
-  if (!(await persistProfileEligibility())) {
-    errorToast(t('applicationFormPage.toastFixErrors'))
-    return
-  }
-
-  if (hasDynamicFields.value && isMultiStep.value) {
-    if (!validateDynamicForm(visibleDynamicFields.value)) {
+  try {
+    if (!(await persistProfileEligibility())) {
       errorToast(t('applicationFormPage.toastFixErrors'))
       return
     }
-  } else if (hasDynamicFields.value && !validateDynamicForm(allVisibleDynamicFields.value)) {
-    errorToast(t('applicationFormPage.toastFixErrors'))
-    return
-  }
 
-  submitting.value = true
-  try {
+    if (hasDynamicFields.value && isMultiStep.value) {
+      if (!validateDynamicForm(visibleDynamicFields.value)) {
+        errorToast(t('applicationFormPage.toastFixErrors'))
+        return
+      }
+    } else if (hasDynamicFields.value && !validateDynamicForm(allVisibleDynamicFields.value)) {
+      errorToast(t('applicationFormPage.toastFixErrors'))
+      return
+    }
+
     const useMulti = isMultiStep.value
     const fieldsForPayload = useMulti ? visibleDynamicFields.value : allVisibleDynamicFields.value
     const data = {
@@ -2294,21 +2312,20 @@ async function saveDraft() {
 }
 
 function formatDate(dateString) {
-  if (!dateString) return t('applicationFormPage.notAvailable')
-  const loc = locale.value === 'es' ? 'es' : 'en-US'
-  const date = new Date(dateString)
-  return date.toLocaleDateString(loc, {
-    year: 'numeric',
+  return formatCalendarDate({
+    dateString,
+    locale: locale.value,
+    fallback: t('applicationFormPage.notAvailable'),
     month: 'long',
-    day: 'numeric',
   })
 }
 
 function calculateDuration(startDate, endDate) {
   if (!startDate || !endDate) return t('applicationFormPage.notAvailable')
 
-  const start = new Date(startDate)
-  const end = new Date(endDate)
+  const start = parseDateOnly(startDate)
+  const end = parseDateOnly(endDate)
+  if (!start || !end) return t('applicationFormPage.notAvailable')
   const days = Math.ceil((end - start) / (1000 * 60 * 60 * 24))
   const months = Math.round(days / 30)
 

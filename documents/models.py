@@ -156,6 +156,24 @@ class DocumentType(models.Model):
             "with their profile data (no application required)."
         ),
     )
+    prefill_active_filters = models.JSONField(
+        null=True,
+        blank=True,
+        default=None,
+        help_text=_(
+            "When set, students who match these filters (domain / unidad / school) "
+            "are auto-added to the prefill allow-list. Null turns auto-inclusion off."
+        ),
+    )
+    prefill_filter_exclusions = models.ManyToManyField(
+        settings.AUTH_USER_MODEL,
+        blank=True,
+        related_name="prefill_document_type_exclusions",
+        help_text=_(
+            "Students manually removed while active filters are on; "
+            "they are not auto-re-added until filters change or they are added again."
+        ),
+    )
 
     class Meta:
         ordering = ["name"]
@@ -165,9 +183,13 @@ class DocumentType(models.Model):
 
     def parsed_accepted_extensions(self) -> list[str]:
         seen: list[str] = []
-        families = self.file_type_families.all()
-        if hasattr(families, "filter"):
-            families = families.filter(is_active=True)
+        # Prefer prefetched M2M rows: ``.filter()`` on the related manager
+        # bypasses the prefetch cache and causes per-row N+1 on list endpoints.
+        cache = getattr(self, "_prefetched_objects_cache", None)
+        if cache is not None and "file_type_families" in cache:
+            families = [f for f in self.file_type_families.all() if f.is_active]
+        else:
+            families = self.file_type_families.filter(is_active=True)
         for family in families:
             for ext in family.parsed_extensions():
                 if ext not in seen:

@@ -1,6 +1,7 @@
 # Ultra-Lean AWS profile — single-host Docker Compose for EC2 t4g.small (2 GB RAM).
 # Target: ~120 applicants/year, ~10 staff, Cloudflare Free proxy, S3 for private media.
-# ClamAV is intentionally omitted (~1.2–1.5 GB idle RAM). Use VIRUS_SCANNER_TYPE=mock.
+# ClamAV is intentionally omitted (~1.2–1.5 GB idle RAM).
+# Set VIRUS_SCANNER_TYPE=mock and VIRUS_SCANNER_ALLOW_MOCK=1 (logs CRITICAL).
 #
 # Usage:
 #   cp env.lean.example .env.lean
@@ -10,11 +11,18 @@
 
 name: seim-lean
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
-    image: postgres:15-alpine
+    image: postgres:15.20-alpine
     container_name: seim-postgres-lean
     restart: unless-stopped
+    logging: *default-logging
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-seim}
       POSTGRES_USER: ${POSTGRES_USER:-seimuser}
@@ -68,9 +76,10 @@ services:
           memory: 384M
 
   redis:
-    image: redis:7.2-alpine
+    image: redis:7.2.17-alpine
     container_name: seim-redis-lean
     restart: unless-stopped
+    logging: *default-logging
     command: >
       redis-server
       --appendonly yes
@@ -107,6 +116,7 @@ services:
       dockerfile: Dockerfile.prod
     container_name: seim-web-lean
     restart: unless-stopped
+    logging: *default-logging
     env_file:
       - path: .env.lean
         required: false
@@ -138,17 +148,24 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health/live/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     environment:
       DJANGO_SETTINGS_MODULE: seim.settings.production
       DJANGO_ENV: production
       DEBUG: "false"
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env.lean}
-      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost}
+      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-${ALLOWED_HOSTS:-localhost}}
       DATABASE_URL: postgresql://${POSTGRES_USER:-seimuser}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-seim}
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       CELERY_BROKER_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD}@redis:6379/0
-      VIRUS_SCANNER_TYPE: ${VIRUS_SCANNER_TYPE:-mock}
+      VIRUS_SCANNER_TYPE: ${VIRUS_SCANNER_TYPE:?Set VIRUS_SCANNER_TYPE in .env.lean}
+      VIRUS_SCANNER_ALLOW_MOCK: ${VIRUS_SCANNER_ALLOW_MOCK:-0}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
       AWS_STORAGE_BUCKET_NAME: ${AWS_STORAGE_BUCKET_NAME:-}
@@ -171,15 +188,21 @@ services:
       dockerfile: Dockerfile.prod
     container_name: seim-celery-lean
     restart: unless-stopped
+    logging: *default-logging
     env_file:
       - path: .env.lean
         required: false
-    command: >
-      celery -A seim worker
-      --beat
-      --loglevel=info
-      --concurrency=${CELERY_CONCURRENCY:-2}
-      --scheduler django_celery_beat.schedulers:DatabaseScheduler
+    command:
+      - bash
+      - -c
+      - |
+          set -e
+          /app/scripts/wait-for-redis.sh
+          exec celery -A seim worker \
+            --beat \
+            --loglevel=info \
+            --concurrency=${CELERY_CONCURRENCY:-2} \
+            --scheduler django_celery_beat.schedulers:DatabaseScheduler
     volumes:
       - logs_lean_volume:/var/log/seim
     networks:
@@ -204,7 +227,8 @@ services:
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       CELERY_BROKER_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD}@redis:6379/0
-      VIRUS_SCANNER_TYPE: ${VIRUS_SCANNER_TYPE:-mock}
+      VIRUS_SCANNER_TYPE: ${VIRUS_SCANNER_TYPE:?Set VIRUS_SCANNER_TYPE in .env.lean}
+      VIRUS_SCANNER_ALLOW_MOCK: ${VIRUS_SCANNER_ALLOW_MOCK:-0}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
       AWS_STORAGE_BUCKET_NAME: ${AWS_STORAGE_BUCKET_NAME:-}
@@ -220,9 +244,10 @@ services:
           memory: 256M
 
   nginx:
-    image: nginx:1.25-alpine
+    image: nginx:1.25.5-alpine
     container_name: seim-nginx-lean
     restart: unless-stopped
+    logging: *default-logging
     ports:
       - "80:80"
       - "443:443"
@@ -234,7 +259,8 @@ services:
     networks:
       - seim-lean-network
     depends_on:
-      - web
+      web:
+        condition: service_healthy
     mem_limit: 128m
     mem_reservation: 64m
     deploy:

@@ -19,9 +19,10 @@ from .base import *
 from .hosting import (
     CLOUDFLARE_CORS_ORIGIN_REGEX,
     TAILSCALE_CORS_ORIGIN_REGEX,
-    allowed_hosts_with_tailscale,
     csrf_origins_with_tls_proxies,
+    resolve_production_allowed_hosts,
 )
+from .virus_scanner import resolve_virus_scanner_type
 
 
 def _docker_compose_redis_host_to_localhost(url: str) -> str:
@@ -86,14 +87,23 @@ def _docker_compose_postgres_service_to_localhost(url: str) -> str:
 DEBUG = False
 
 # Fail closed: production settings are real prod unless DEPLOY_TIER says otherwise
-# (the win-a8 test stack sets DEPLOY_TIER=test explicitly).
+# (test stacks set DEPLOY_TIER=test explicitly).
 DEPLOY_TIER = env("DEPLOY_TIER", default="production").strip().lower()
 
-# When True, Django serves ``MEDIA_URL`` (before Wagtail catch-all). Use for
-# single-container / Cloudflare Tunnel local-prod stacks that have no nginx
-# media location. Real production should keep this False and let the reverse
-# proxy serve ``MEDIA_ROOT``.
+# Prefer Sec-WebSocket-Protocol JWT; query-string tokens end up in logs/history.
+# Opt in explicitly if a legacy client still needs ?token=.
+WEBSOCKET_ALLOW_QUERY_JWT = env.bool("WEBSOCKET_ALLOW_QUERY_JWT", default=False)
+
+# Virus scanner: no silent mock default on production-like tiers.
+VIRUS_SCANNER_TYPE = resolve_virus_scanner_type(deploy_tier=DEPLOY_TIER)
+VIRUS_SCAN_FAIL_SECURE = env.bool("VIRUS_SCAN_FAIL_SECURE", default=True)
+
+# Legacy flag: ``/media/`` is always registered on the ACL-guarded Django view.
+# Keep True for single-container / Cloudflare Tunnel stacks without nginx so
+# operators know Django is the media front door. With nginx, set
+# USE_X_ACCEL_REDIRECT=1 and proxy ``/media/`` to Django (see nginx/nginx.conf).
 SERVE_MEDIA = env.bool("SERVE_MEDIA", default=False)
+USE_X_ACCEL_REDIRECT = env.bool("USE_X_ACCEL_REDIRECT", default=False)
 
 # Trust X-Forwarded-Proto/Host from Tailscale Serve or another TLS terminator.
 _use_tls_proxy = env.bool("USE_TLS_PROXY_HEADERS", default=False)
@@ -102,11 +112,8 @@ if _use_tls_proxy:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     USE_X_FORWARDED_HOST = True
 
-ALLOWED_HOSTS = env.list("ALLOWED_HOSTS")
-if env.bool("ALLOW_ANY_HOST", default=False):
-    ALLOWED_HOSTS = ["*"]
-elif _use_tls_proxy:
-    ALLOWED_HOSTS = allowed_hosts_with_tailscale(ALLOWED_HOSTS)
+# Fail closed: require an explicit host list. ALLOW_ANY_HOST / "*" are rejected.
+ALLOWED_HOSTS = resolve_production_allowed_hosts(use_tls_proxy=_use_tls_proxy)
 
 if _use_request_host_site:
     _middleware = list(MIDDLEWARE)
@@ -124,7 +131,13 @@ DATABASES = {
         _docker_compose_postgres_service_to_localhost(env("DATABASE_URL"))
     )
 }
+# Persistent connections with health checks: recycle after CONN_MAX_AGE, and
+# drop stale sockets (e.g. Postgres restart) before reuse instead of raising
+# OperationalError: server closed the connection unexpectedly.
 DATABASES["default"]["CONN_MAX_AGE"] = env.int("CONN_MAX_AGE", default=60)
+DATABASES["default"]["CONN_HEALTH_CHECKS"] = env.bool(
+    "CONN_HEALTH_CHECKS", default=True
+)
 
 # Redis/Celery config
 REDIS_URL = _docker_compose_redis_host_to_localhost(env("REDIS_URL"))
@@ -141,7 +154,7 @@ CACHES = {
         "LOCATION": REDIS_URL,
         "OPTIONS": {
             "CLIENT_CLASS": "django_redis.client.DefaultClient",
-            "SERIALIZER": "django_redis.serializers.pickle.PickleSerializer",
+            "SERIALIZER": "django_redis.serializers.json.JSONSerializer",
             "CONNECTION_POOL_KWARGS": {
                 "max_connections": 100,
                 "retry_on_timeout": True,
@@ -157,6 +170,7 @@ CACHES = {
         "LOCATION": REDIS_URL,
         "OPTIONS": {
             "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "SERIALIZER": "django_redis.serializers.json.JSONSerializer",
         },
         "KEY_PREFIX": "seim_session",
         "TIMEOUT": 3600,  # 1 hour for sessions
@@ -166,6 +180,7 @@ CACHES = {
         "LOCATION": REDIS_URL,
         "OPTIONS": {
             "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "SERIALIZER": "django_redis.serializers.json.JSONSerializer",
         },
         "KEY_PREFIX": "seim_api",
         "TIMEOUT": 600,  # 10 minutes for API responses
@@ -175,6 +190,7 @@ CACHES = {
         "LOCATION": REDIS_URL,
         "OPTIONS": {
             "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "SERIALIZER": "django_redis.serializers.json.JSONSerializer",
         },
         "KEY_PREFIX": "seim_analytics",
         "TIMEOUT": 1800,  # 30 minutes for analytics data
@@ -193,8 +209,9 @@ CACHE_MIDDLEWARE_SECONDS = 300  # 5 minutes
 CACHE_MIDDLEWARE_KEY_PREFIX = "seim"
 CACHE_MIDDLEWARE_ALIAS = "default"
 
-# Full-page cache (optional). Disable for docker-compose.local-prod to avoid stale HTML during dev.
-if not env.bool("DISABLE_PAGE_CACHE_MIDDLEWARE", default=False):
+# Full-page cache stores HttpResponse objects and is incompatible with the
+# JSON Redis serializer. Disabled by default; opt in only with a non-JSON cache.
+if not env.bool("DISABLE_PAGE_CACHE_MIDDLEWARE", default=True):
     MIDDLEWARE = (
         [
             "django.middleware.cache.UpdateCacheMiddleware",  # Must be first
@@ -318,6 +335,7 @@ init_sentry(
     or own_origin_targets(FRONTEND_BASE_URL),
 )
 
-# Same E2E hatch as development.py. Local-prod sets ALLOW_ANY_HOST=1.
-if os.environ.get("DISABLE_THROTTLE_E2E") or env.bool("ALLOW_ANY_HOST", default=False):
+# Same E2E hatch as development.py. Use DISABLE_THROTTLE_E2E=1 explicitly
+# (ALLOW_ANY_HOST no longer bypasses throttles or host checks).
+if os.environ.get("DISABLE_THROTTLE_E2E"):
     REST_FRAMEWORK["DEFAULT_THROTTLE_CLASSES"] = []

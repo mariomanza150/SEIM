@@ -233,7 +233,7 @@ def test_populate_internacional_content_renders_official_copy():
     assert mision.status_code == 200
     mision_html = mision.content.decode()
     assert "dimensión internacional" in mision_html
-    assert "lourdesmorales@uadec.edu.mx" in mision_html
+    assert "relaciones.internacionales@uadec.edu.mx" in mision_html
 
     docs = client.get(f"{internacional.url}movilidad-estudiantil/documentacion/")
     assert docs.status_code == 200
@@ -258,7 +258,7 @@ def test_populate_internacional_content_renders_official_copy():
 
     cgri = client.get(f"{internacional.url}institucional/")
     assert cgri.status_code == 200
-    assert "lourdesmorales@uadec.edu.mx" in cgri.content.decode()
+    assert "relaciones.internacionales@uadec.edu.mx" in cgri.content.decode()
 
     assert any(
         choice[0] == "conahec" for choice in ConvenioPage.agreement_type.field.choices

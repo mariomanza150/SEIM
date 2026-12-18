@@ -1,13 +1,13 @@
 # Admin-only: remove existing runner config and reinstall as Windows service.
 param(
-    [string]$TokenFile = "c:\Users\OEM\Documents\APPLICACION\SEIM\logs\runner-registration-token.txt",
+    [string]$TokenFile = "C:\path\to\SEIM\logs\runner-registration-token.txt",
 
     [string]$RunnerDir = "C:\actions-runner\seim-localprod",
     [string]$RepoUrl = "https://github.com/mariomanza150/SEIM"
 )
 
 $ErrorActionPreference = "Stop"
-$LogDir = "c:\Users\OEM\Documents\APPLICACION\SEIM\logs"
+$LogDir = "C:\path\to\SEIM\logs"
 $RunnerLog = Join-Path $LogDir "github-runner-service-install.log"
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 

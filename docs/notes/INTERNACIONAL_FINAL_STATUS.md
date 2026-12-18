@@ -56,7 +56,7 @@ http://localhost:8000/internacional/institucional/
 ├── /mision-vision/           ✅ Mission, vision, objectives, achievements
 ├── /equipo/                  ✅ Ready for team information
 ├── /acreditaciones/          ✅ Ready for accreditations
-├── /contacto/                ✅ Full contact info (Dr. Lourdes Morales)
+├── /contacto/                ✅ Full contact info (International Relations Coordinator)
 └── /convenios/               ✅ Ready for agreements
 ```
 
@@ -78,8 +78,8 @@ http://localhost:8000/internacional/movilidad-estudiantil/
 ## 📝 Real Content Included
 
 ### Contact Information (CGRI)
-- **Coordinator**: Dra. Lourdes Morales Oyervides
-- **Email**: lourdesmorales@uadec.edu.mx / relaciones.internacionales@uadec.edu.mx
+- **Coordinator**: International Relations Coordinator
+- **Email**: relaciones.internacionales@uadec.edu.mx
 - **Phone**: 844 415 3077 | 844 416 9995
 - **Address**: Lic. Salvador González Lobo s/n, Col. República Ote., Saltillo, Coah. C.P. 25280
 

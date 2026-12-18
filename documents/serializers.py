@@ -1,4 +1,3 @@
-from django.db.models import Q
 from rest_framework import serializers
 
 from notifications.services import NotificationService
@@ -361,6 +360,11 @@ class DocumentCommentSerializer(serializers.ModelSerializer):
     def get_author_name(self, obj):
         return _user_display_name(obj.author)
 
+    def update(self, instance, validated_data):
+        # Comments cannot be moved onto another document after create.
+        validated_data.pop("document", None)
+        return super().update(instance, validated_data)
+
     def create(self, validated_data):
         req = self.context.get("request")
         if req is not None:
@@ -419,6 +423,7 @@ class DocumentSerializer(serializers.ModelSerializer):
             "can_view_version_history",
         ]
         read_only_fields = [
+            "id",
             "uploaded_by",
             "uploaded_by_name",
             "validated_at",
@@ -428,6 +433,8 @@ class DocumentSerializer(serializers.ModelSerializer):
             "version_history",
             "can_view_version_history",
             "supersedes",
+            "created_at",
+            "updated_at",
         ]
 
     def get_uploaded_by_name(self, obj):
@@ -448,7 +455,11 @@ class DocumentSerializer(serializers.ModelSerializer):
             return False
         from documents.visibility import can_view_document_version_history
 
-        return can_view_document_version_history(request.user, obj.type)
+        return can_view_document_version_history(
+            request.user,
+            obj.type,
+            settings_obj=self.context.get("institution_feature_settings"),
+        )
 
     def get_version_history(self, obj):
         if not self.get_can_view_version_history(obj):
@@ -475,16 +486,21 @@ class DocumentSerializer(serializers.ModelSerializer):
         return out
 
     def get_comments(self, obj):
-        qs = obj.documentcomment_set.all().order_by("created_at")
+        # Use the prefetch cache: RelatedManager.filter()/order_by() would
+        # issue a new query per document row.
+        comments = list(obj.documentcomment_set.all())
+        comments.sort(key=lambda c: (c.created_at, c.pk))
         request = self.context.get("request")
         if request and request.user.is_authenticated:
             u = request.user
-            staff = getattr(u, "has_role", None) and (
-                u.has_role("coordinator") or u.has_role("admin")
-            )
+            staff = bool(self.context.get("viewer_is_document_staff"))
+            if not staff and getattr(u, "has_role", None):
+                staff = u.has_role("coordinator") or u.has_role("admin")
             if not staff:
-                qs = qs.filter(Q(is_private=False) | Q(author=u))
-        return DocumentCommentSerializer(qs, many=True).data
+                comments = [
+                    c for c in comments if (not c.is_private) or c.author_id == u.id
+                ]
+        return DocumentCommentSerializer(comments, many=True).data
 
     def to_representation(self, instance):
         ret = super().to_representation(instance)
@@ -519,6 +535,14 @@ class DocumentSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         user = self.context["request"].user
+        # Ownership and type are immutable after upload; only file replace is allowed
+        # via DocumentService (staff validation uses dedicated actions).
+        validated_data.pop("application", None)
+        validated_data.pop("type", None)
+        validated_data.pop("uploaded_by", None)
+        validated_data.pop("is_valid", None)
+        validated_data.pop("validated_at", None)
+        validated_data.pop("supersedes", None)
         if "file" in validated_data:
             try:
                 return DocumentService.replace_document(
@@ -528,7 +552,16 @@ class DocumentSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({"file": str(exc)}) from exc
 
         # Non-file updates (staff fields should go through dedicated actions)
-        return super().update(instance, validated_data)
+        if validated_data:
+            raise serializers.ValidationError(
+                {
+                    "detail": (
+                        "Only file replacement is supported on this endpoint; "
+                        "use staff validation actions for review fields."
+                    )
+                }
+            )
+        return instance
 
 
 class ExchangeAgreementDocumentSerializer(serializers.ModelSerializer):
