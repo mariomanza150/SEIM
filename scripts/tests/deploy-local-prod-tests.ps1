@@ -21,6 +21,11 @@ Set-Content -Path (Join-Path $sandbox "deploy/docker-compose.registry.yml") -Val
 Set-Content -Path (Join-Path $sandbox ".env.local-prod") -Value "CLOUDFLARE_TUNNEL_TOKEN=test-not-a-token`nLOCAL_REGISTRY=127.0.0.1:5000"
 Set-Content -Path (Join-Path $sandbox "docker-compose.local-prod.yml") -Value "services: {}"
 
+# Pre-baked dump payload (>= SEIM_DB_BACKUP_MIN_BYTES). Prefer cat over a short-lived python
+# write so more bytes are in the pipe before the fake exits.
+$pgDumpPayload = Join-Path $bin "pgdump.payload"
+[System.IO.File]::WriteAllBytes($pgDumpPayload, [byte[]](,(0x50) * 1200))
+
 $fakeDocker = @'
 #!/bin/bash
 L="$FAKE_CALLS"
@@ -37,8 +42,13 @@ case "$*" in
     exit 0;;
   *pg_dump*)
     # Enough bytes for the default SEIM_DB_BACKUP_MIN_BYTES=1024 size gate.
-    # Flush explicitly; Start-Process RedirectStandardOutput can see 0 bytes otherwise.
-    python3 -c 'import sys; sys.stdout.buffer.write(b"P"*1200); sys.stdout.buffer.flush()'
+    # cat a pre-baked payload; python flush alone is not enough because Start-Process
+    # RedirectStandardOutput drains via an async pipe that can lag WaitForExit.
+    if [ -n "${FAKE_PGDUMP_PAYLOAD:-}" ] && [ -f "$FAKE_PGDUMP_PAYLOAD" ]; then
+      cat "$FAKE_PGDUMP_PAYLOAD"
+    else
+      python3 -c 'import sys; sys.stdout.buffer.write(b"P"*1200); sys.stdout.buffer.flush()'
+    fi
     exit 0;;
   *pg_restore*)
     # Drain stdin so Start-Process -RedirectStandardInput does not hit Broken pipe
@@ -167,6 +177,7 @@ function Invoke-Deploy([hashtable]$Env, [string[]]$DeployArgs, [switch]$WithRoll
     $caddyUpFlag = Join-Path $root ("caddyup-" + [Guid]::NewGuid().ToString("N"))
     $vars = @{ PATH = "$bin$([IO.Path]::PathSeparator)$env:PATH"; MAINTENANCE_LOCK = $lock; FAKE_CALLS = $calls;
                FAKE_WEB_SCALED_FLAG = $scaledFlag; FAKE_CADDY_UP_FLAG = $caddyUpFlag;
+               FAKE_PGDUMP_PAYLOAD = $pgDumpPayload;
                GITHUB_RUN_ID = "111"; GITHUB_RUN_ATTEMPT = "1";
                SEIM_IMAGE_TAG = "testdeadbeef"; GIT_COMMIT = "testdeadbeef";
                LOCAL_REGISTRY = "127.0.0.1:5000" } + $Env
