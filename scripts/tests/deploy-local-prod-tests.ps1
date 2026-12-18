@@ -37,9 +37,13 @@ case "$*" in
     exit 0;;
   *pg_dump*)
     # Enough bytes for the default SEIM_DB_BACKUP_MIN_BYTES=1024 size gate.
-    python3 -c 'import sys; sys.stdout.buffer.write(b"P"*1200)'
+    # Flush explicitly; Start-Process RedirectStandardOutput can see 0 bytes otherwise.
+    python3 -c 'import sys; sys.stdout.buffer.write(b"P"*1200); sys.stdout.buffer.flush()'
     exit 0;;
   *pg_restore*)
+    # Drain stdin so Start-Process -RedirectStandardInput does not hit Broken pipe
+    # when this fake exits without reading the dump bytes (CI flake).
+    cat >/dev/null 2>/dev/null || true
     # pg_restore treats "-" as a filename; stdin works only when no path is given.
     # Match a trailing " --list -" / " --list - " only (not "--list" itself).
     case " $* " in
@@ -48,7 +52,8 @@ case "$*" in
         exit 99;;
     esac
     if [ "${FAKE_RESTORE_LIST_EXIT:-0}" != "0" ]; then exit "$FAKE_RESTORE_LIST_EXIT"; fi
-    printf '%s\n' '; Archive created at' 'TOC Entries' '1; 2615 16386 SCHEMA - public seimuser'
+    # Flush like pg_dump: RedirectStandardOutput can observe an empty TOC otherwise.
+    python3 -c 'import sys; sys.stdout.write("; Archive created at\nTOC Entries\n1; 2615 16386 SCHEMA - public seimuser\n"); sys.stdout.flush()'
     exit 0;;
   *'run --rm migrate'*) exit ${FAKE_MIGRATE_EXIT:-0};;
   *'docker-compose.registry.yml'*|*'up -d --wait --wait-timeout 60'*) exit 0;;
@@ -114,7 +119,13 @@ case "$*" in
   *'up -d --no-build --no-deps --wait'*' celery'*)
     exit 0;;
   *' up '*) [ "$FAKE_UP" = hang ] && exec sleep 600; exit ${FAKE_UP_EXIT:-0};;
-  'push '*|'tag '*|'pull '*) exit 0;;
+  *'image inspect'*)
+    if [ "${FAKE_LAST_GOOD_MISSING:-0}" = "1" ] && echo "$*" | grep -q 'last-good'; then exit 1; fi
+    exit 0;;
+  'push '*|'tag '*|'pull '*)
+    if [ "${FAKE_LAST_GOOD_MISSING:-0}" = "1" ] && echo "$*" | grep -q 'last-good'; then exit 1; fi
+    if [ -n "${FAKE_PULL_EXIT:-}" ] && echo "$*" | grep -q '^pull '; then exit "$FAKE_PULL_EXIT"; fi
+    exit 0;;
   "ps -a "*)
     [ "$FAKE_UP" = hang ] && printf '%s\n' \
       "seim-web-local-prod|com.docker.compose.project=seim-localprod,com.docker.compose.service=web" \
@@ -150,7 +161,7 @@ $script:failures = 0
 $script:passed = 0
 function Assert([bool]$Cond, [string]$Message) { if (-not $Cond) { throw "assertion failed: $Message" } }
 
-function Invoke-Deploy([hashtable]$Env, [string[]]$DeployArgs, [switch]$WithRollout) {
+function Invoke-Deploy([hashtable]$Env, [string[]]$DeployArgs, [switch]$WithRollout, [switch]$WithWatch) {
     $lock = Join-Path $root ("lock-" + [Guid]::NewGuid().ToString("N") + "/maintenance.lock")
     $scaledFlag = Join-Path $root ("scaled-" + [Guid]::NewGuid().ToString("N"))
     $caddyUpFlag = Join-Path $root ("caddyup-" + [Guid]::NewGuid().ToString("N"))
@@ -169,6 +180,7 @@ function Invoke-Deploy([hashtable]$Env, [string[]]$DeployArgs, [switch]$WithRoll
         }
         $scriptArgs = @("-SkipPull", "-SkipSmoke", "-HealthTimeoutSec", "6", "-ComposeUpTimeoutSec", "3", "-LockWaitSec", "2", "-StartTimeoutSec", "5", "-MinFreeMemoryGiB", "0", "-RolloutTimeoutSec", "30")
         if (-not $WithRollout) { $scriptArgs += "-SkipRollout" }
+        if (-not $WithWatch) { $scriptArgs += "-SkipPostDeployWatch" }
         $out = & $pwshExe -NoProfile -File (Join-Path $sandbox "scripts/deploy-local-prod.ps1") @scriptArgs @DeployArgs 2>&1 | Out-String
         $code = $LASTEXITCODE
     } finally {
@@ -295,6 +307,52 @@ try {
         Assert (@($r.Calls | Where-Object { $_ -match 'up -d --no-build --remove-orphans --wait.* caddy' }).Count -eq 0) "caddy up must not use --remove-orphans"
         Assert (@($r.Calls | Where-Object { $_ -match 'up -d --no-build --no-deps --wait.* celery' }).Count -ge 1) "celery cold up after web/caddy"
         Assert (@($r.Calls | Where-Object { $_ -match 'stop celery-beat' }).Count -ge 1) "beat bounce"
+    }
+
+    Test-Case "post-deploy watch rolls back to last-good when health fails" {
+        $healthDir = Join-Path $www "health"
+        $liveDir = Join-Path $healthDir "live"
+        # Drop health mid-watch, then restore so rollback health retries can succeed.
+        $flip = Start-Process -FilePath $pwshExe -ArgumentList @(
+            "-NoProfile", "-Command",
+            @"
+Start-Sleep -Seconds 8
+if (Test-Path -LiteralPath '$healthDir') { Remove-Item -Recurse -Force -LiteralPath '$healthDir' }
+Start-Sleep -Seconds 14
+New-Item -ItemType Directory -Force -Path '$liveDir' | Out-Null
+Set-Content -Path (Join-Path '$healthDir' 'index.html') -Value 'ok'
+Set-Content -Path (Join-Path '$liveDir' 'index.html') -Value 'ok'
+"@
+        ) -PassThru
+        try {
+            $r = Invoke-Deploy @{} @("-PostDeployWatchSec", "45") -WithWatch
+            Assert ($r.Code -ne 0) "should fail after rollback: $($r.Out)"
+            Assert ($r.Out -match "Deploy rolled back to last-good|CODE-ONLY ROLLBACK") "rollback path: $($r.Out)"
+            Assert (@($r.Calls | Where-Object { $_ -match 'pull .*last-good' }).Count -ge 1) "pulled last-good"
+            Assert (@($r.Calls | Where-Object { $_ -match 'image inspect .*last-good' }).Count -ge 1) "inspected last-good before pull"
+            Assert ($r.Out -notmatch "Slack deploy alert sent") "Slack stays off when webhook unset"
+            Assert (-not $r.LockLeft) "released"
+        } finally {
+            if (-not $flip.HasExited) { Stop-Process -Id $flip.Id -Force -ErrorAction SilentlyContinue }
+            Set-Healthy $true
+        }
+    }
+
+    Test-Case "rollback aborts clearly when last-good images are missing" {
+        $healthDir = Join-Path $www "health"
+        $flip = Start-Process -FilePath $pwshExe -ArgumentList @(
+            "-NoProfile", "-Command",
+            "Start-Sleep -Seconds 8; if (Test-Path -LiteralPath '$healthDir') { Remove-Item -Recurse -Force -LiteralPath '$healthDir' }"
+        ) -PassThru
+        try {
+            $r = Invoke-Deploy @{ FAKE_LAST_GOOD_MISSING = "1" } @("-PostDeployWatchSec", "45") -WithWatch
+            Assert ($r.Code -ne 0) "should fail: $($r.Out)"
+            Assert ($r.Out -match "does not exist yet|Cannot roll back") "missing last-good: $($r.Out)"
+            Assert (-not $r.LockLeft) "released"
+        } finally {
+            if (-not $flip.HasExited) { Stop-Process -Id $flip.Id -Force -ErrorAction SilentlyContinue }
+            Set-Healthy $true
+        }
     }
 
     Test-Case "caddy cutover: no port conflict uses --no-deps and does not stop foreign publishers" {
