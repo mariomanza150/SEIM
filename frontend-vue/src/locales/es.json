@@ -1323,6 +1323,7 @@
     "createAndBuild": "Crear y abrir constructor",
     "openBuilder": "Abrir constructor",
     "empty": "Aún no hay tipos de formulario.",
+    "paginationAria": "Paginación de constructores de formularios",
     "loadError": "No se pudieron cargar los tipos de formulario.",
     "loadDetailError": "No se pudo cargar este formulario.",
     "createError": "No se pudo crear el formulario.",

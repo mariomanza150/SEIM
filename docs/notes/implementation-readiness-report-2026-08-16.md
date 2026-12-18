@@ -2,7 +2,7 @@
 
 **Date:** 2026-08-16
 **Project:** SEIM
-**Assessed By:** Mario
+**Assessed By:** Owner
 **Assessment Type:** Phase 3 to Phase 4 Transition Validation (brownfield, BMad Method track)
 
 ---

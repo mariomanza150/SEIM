@@ -1,13 +1,13 @@
 <#
 .SYNOPSIS
   One-time setup for the machine-wide maintenance lock: create C:\ProgramData\ops and give every account that takes
-  the lock (the GitHub runners, the agent-loops runner) Modify on it.
+  the lock (the GitHub Actions self-hosted runners) Modify on it.
 
 .DESCRIPTION
   Run once per machine, elevated (Windows PowerShell 5.1 or pwsh):
-    .\scripts\setup-maintenance-lock-dir.ps1 -Account "WIN-A82J3T7T7M5\Rene Montes"
+    .\scripts\setup-maintenance-lock-dir.ps1 -Account "DESKTOP-EXAMPLE\DeployUser"
     .\scripts\setup-maintenance-lock-dir.ps1 -Account "DOMAIN\runner1", "DOMAIN\runner2"
-  Without -Account it lists who runs the GitHub runner services/tasks and the agent-loops runner, and grants those.
+  Without -Account it lists who runs the GitHub runner services/tasks and grants those.
   Modify is granted with (OI)(CI) inheritance, so a lock or guard file created by one account can be replaced or
   removed by the others (a stale takeover, a release). LocalSystem and Administrators already have full control.
   Idempotent. The same script is in local-ai-stack and SEIM; keep them identical.
@@ -27,7 +27,7 @@ function Get-LockAccounts {
         }
     } catch { Write-Warning "could not list runner services: $($_.Exception.Message)" }
     try {
-        foreach ($task in Get-ScheduledTask | Where-Object { $_.TaskName -like "github-runner-*" -or $_.TaskName -eq "agent-loops-runner" }) {
+        foreach ($task in Get-ScheduledTask | Where-Object { $_.TaskName -like "github-runner-*" }) {
             $user = $task.Principal.UserId
             if ($user -and $user -notin @("SYSTEM", "NT AUTHORITY\SYSTEM")) {
                 if ($user -notmatch '\\') { $user = "$env:COMPUTERNAME\$user" }

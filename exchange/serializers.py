@@ -78,6 +78,23 @@ class ProgramFieldRequirementSerializer(serializers.ModelSerializer):
 
 
 class ProgramSerializer(serializers.ModelSerializer):
+    # Calendar dates (not instants): always YYYY-MM-DD, never UTC-midnight
+    # datetime strings. Clients in America/Mexico_City must treat these as
+    # civil dates without timezone conversion.
+    start_date = serializers.DateField(format="%Y-%m-%d", input_formats=["%Y-%m-%d"])
+    end_date = serializers.DateField(format="%Y-%m-%d", input_formats=["%Y-%m-%d"])
+    application_open_date = serializers.DateField(
+        format="%Y-%m-%d",
+        input_formats=["%Y-%m-%d"],
+        allow_null=True,
+        required=False,
+    )
+    application_deadline = serializers.DateField(
+        format="%Y-%m-%d",
+        input_formats=["%Y-%m-%d"],
+        allow_null=True,
+        required=False,
+    )
     application_window_open = serializers.SerializerMethodField()
     application_window_message = serializers.SerializerMethodField()
     coordinator_details = serializers.SerializerMethodField()
@@ -1480,6 +1497,12 @@ class ApplicationListSerializer(ApplicationSerializer):
             "readiness",
         )
 
+    def to_representation(self, instance):
+        # Skip ApplicationSerializer.to_representation scholarship gating —
+        # list fields omit scholarship and that path hit InstitutionFeatureSettings
+        # once per row (N+1).
+        return super(ApplicationSerializer, self).to_representation(instance)
+
 
 _WORKFLOW_SLUG_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
@@ -1605,23 +1628,27 @@ class ExchangeAgreementSerializer(serializers.ModelSerializer):
         contacts = getattr(obj, "partner_contacts", None)
         if contacts is None:
             return []
-        request = self.context.get("request")
-        user = getattr(request, "user", None)
-        staff = bool(
-            user
-            and user.is_authenticated
-            and (
-                getattr(user, "is_staff", False)
-                or getattr(user, "is_superuser", False)
-                or (
-                    hasattr(user, "has_any_role")
-                    and user.has_any_role(["coordinator", "admin"])
+        if "viewer_is_agreement_staff" in self.context:
+            staff = bool(self.context["viewer_is_agreement_staff"])
+        else:
+            request = self.context.get("request")
+            user = getattr(request, "user", None)
+            staff = bool(
+                user
+                and user.is_authenticated
+                and (
+                    getattr(user, "is_staff", False)
+                    or getattr(user, "is_superuser", False)
+                    or (
+                        hasattr(user, "has_any_role")
+                        and user.has_any_role(["coordinator", "admin"])
+                    )
                 )
             )
-        )
         if not staff:
             return []
-        qs = obj.partner_contacts.select_related("user").all()
+        # Prefer prefetch cache: ``.select_related().all()`` would re-query per row.
+        qs = list(obj.partner_contacts.all())
         return PartnerContactSerializer(qs, many=True).data
 
     def create(self, validated_data):

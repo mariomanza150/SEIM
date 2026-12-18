@@ -19,16 +19,31 @@
 # tree is killed and only this project's containers still in Created state are started with `docker start`, data
 # services first; then the health check decides the job.
 #
+# Static assets: production uses WhiteNoise CompressedManifestStaticFilesStorage (content-hashed filenames).
+# Each web/celery image runs collectstatic into its own container filesystem (no shared staticfiles volume), so
+# old and new web replicas can serve matching hashes while Caddy load-balances during blue-green rollout.
+#
 param(
     [switch]$NoCache,
     [switch]$SkipPull,
     [switch]$SkipBuild,
+    [switch]$SkipMigrate,
+    [switch]$SkipDbBackup,
+    [switch]$SkipSmoke,
+    [switch]$SkipRegistryPush,
+    [switch]$SkipRollout,
+    [double]$MinFreeMemoryGiB = 1.5,
+    [int]$RolloutTimeoutSec = 180,
     [int]$HealthTimeoutSec = 180,
+    [int]$SmokeTimeoutSec = 240,
+    [int]$RegistryTimeoutSec = 120,
     [int]$LockWaitSec = 180,
     [int]$LockTtlSec = 600,
     [int]$BuildTimeoutSec = 480,
     [int]$ComposeWaitTimeoutSec = 180,
     [int]$ComposeUpTimeoutSec = 240,
+    [int]$MigrateTimeoutSec = 180,
+    [int]$DbBackupTimeoutSec = 120,
     [int]$StartTimeoutSec = 30,
     [int]$FallbackTimeoutSec = 120,
     [int]$TotalBudgetSec = 1080
@@ -42,13 +57,25 @@ Set-Location $ProjectRoot
 $ComposeFile = "docker-compose.local-prod.yml"
 $ProjectName = "seim-localprod"
 $EnvFile = ".env.local-prod"
-$HealthUrl = "http://localhost:8020/health/live/"
-$FinalHealthUrl = "http://localhost:8020/health/"
+$CaddyHttpPort = if ($env:CADDY_HTTP_PORT) { $env:CADDY_HTTP_PORT } else { "8020" }
+$CaddyAltPort = if ($env:CADDY_ALT_PORT) { $env:CADDY_ALT_PORT } else { "8021" }
+$HealthUrl = "http://localhost:${CaddyHttpPort}/health/live/"
+$FinalHealthUrl = "http://localhost:${CaddyHttpPort}/health/"
 $LockRepo = "SEIM"
 $LockRunId = if ($env:GITHUB_RUN_ID) { "gh-$($env:GITHUB_RUN_ID)-$($env:GITHUB_RUN_ATTEMPT)" } else { "manual-$PID-$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" }
-# Fallback start order: data services first, the tunnel last; anything else in between.
-$StartOrder = @("db", "redis", "toefl", "web", "celery", "celery-beat", "cloudflared")
+# Fallback start order: data services first, proxy before tunnel; anything else in between.
+$StartOrder = @("db", "redis", "toefl", "web", "celery", "celery-beat", "caddy", "cloudflared")
 $ScriptDeadline = (Get-Date).AddSeconds($TotalBudgetSec)
+$DbBackupDirRel = if ($env:SEIM_DB_BACKUP_DIR) { $env:SEIM_DB_BACKUP_DIR.Trim() } else { "backups/local-prod" }
+$DbBackupKeep = 10
+if ($env:SEIM_DB_BACKUP_KEEP -match '^\d+$') { $DbBackupKeep = [int]$env:SEIM_DB_BACKUP_KEEP }
+# Fail the deploy if the dump is smaller than this (bytes). Empty/corrupt dumps are often tiny.
+$DbBackupMinBytes = 1024
+if ($env:SEIM_DB_BACKUP_MIN_BYTES -match '^\d+$') { $DbBackupMinBytes = [int]$env:SEIM_DB_BACKUP_MIN_BYTES }
+$RegistryCompose = Join-Path $ProjectRoot "deploy/docker-compose.registry.yml"
+$LocalRegistry = "127.0.0.1:5000"
+$AppImage = ""
+$ToeflImage = ""
 
 . (Join-Path $PSScriptRoot "maintenance-lock.ps1")
 
@@ -119,6 +146,352 @@ function Assert-LockHeld($Heartbeat) {
     if ($why) { throw "Maintenance lock heartbeat failed ($why); stopping the deploy" }
 }
 
+function Get-EnvFileValue([string]$Path, [string]$Key, [string]$Default = "") {
+    $line = Select-String -Path $Path -Pattern ("^\s*" + [regex]::Escape($Key) + "\s*=") -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $line) { return $Default }
+    $raw = ($line.Line -split "=", 2)[1].Trim()
+    if ($raw.StartsWith('"') -and $raw.EndsWith('"')) { $raw = $raw.Substring(1, $raw.Length - 2) }
+    if ($raw.StartsWith("'") -and $raw.EndsWith("'")) { $raw = $raw.Substring(1, $raw.Length - 2) }
+    if (-not $raw) { return $Default }
+    return $raw
+}
+
+function Invoke-PreMigrateDbBackup([string]$Project, [string]$Compose, [string]$EnvPath, [int]$TimeoutSec) {
+    # Custom-format dump from the running db container into SEIM_DB_BACKUP_DIR (host path).
+    # Verifies with size check + pg_restore --list before migrate; fails the deploy if unverified.
+    $dbPass = Get-EnvFileValue $EnvPath "DB_PASSWORD" "changeme123"
+    $backupRoot = if ([System.IO.Path]::IsPathRooted($DbBackupDirRel)) { $DbBackupDirRel } else { Join-Path $ProjectRoot $DbBackupDirRel }
+    New-Item -ItemType Directory -Force -Path $backupRoot | Out-Null
+    $stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMddTHHmmssZ")
+    $outFile = Join-Path $backupRoot ("seim_prod-" + $stamp + ".dump")
+    $listOut = Join-Path $backupRoot ("seim_prod-" + $stamp + ".toc.txt")
+    $listErr = Join-Path $backupRoot ("seim_prod-" + $stamp + ".toc.err")
+    Write-Host "pg_dump -> $outFile"
+    $dumpArgs = @(
+        "compose", "-p", $Project, "-f", $Compose, "--env-file", $EnvPath,
+        "exec", "-T", "-e", "PGPASSWORD=$dbPass", "db",
+        "pg_dump", "-U", "seimuser", "-d", "seim_prod", "-Fc"
+    )
+    $proc = Start-Process -FilePath "docker" -ArgumentList $dumpArgs -NoNewWindow -PassThru `
+        -RedirectStandardOutput $outFile -RedirectStandardError (Join-Path $backupRoot "pg_dump.err")
+    $null = $proc.Handle
+    if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
+        Write-Host "pg_dump did not finish in ${TimeoutSec}s; killing it" -ForegroundColor Red
+        & taskkill /T /F /PID $proc.Id | Out-Host
+        throw "pg_dump timed out after ${TimeoutSec}s"
+    }
+    if ($proc.ExitCode -ne 0) {
+        $err = if (Test-Path (Join-Path $backupRoot "pg_dump.err")) { Get-Content (Join-Path $backupRoot "pg_dump.err") -Raw } else { "" }
+        throw "pg_dump failed (exit $($proc.ExitCode)): $err"
+    }
+
+    if (-not (Test-Path $outFile)) {
+        throw "pg_dump verification failed: dump file missing at $outFile"
+    }
+    $dumpSize = (Get-Item -LiteralPath $outFile).Length
+    Write-Host "pg_dump size: $dumpSize bytes (minimum $DbBackupMinBytes)"
+    if ($dumpSize -lt $DbBackupMinBytes) {
+        throw "pg_dump verification failed: dump size $dumpSize bytes is below minimum $DbBackupMinBytes (SEIM_DB_BACKUP_MIN_BYTES)"
+    }
+
+    # TOC listing proves the custom-format archive is readable before any migrate runs.
+    Write-Host "pg_restore --list (verify TOC) <- $outFile"
+    $verifyArgs = @(
+        "compose", "-p", $Project, "-f", $Compose, "--env-file", $EnvPath,
+        "exec", "-T", "db",
+        "pg_restore", "--list"
+    )
+    $verifyProc = Start-Process -FilePath "docker" -ArgumentList $verifyArgs -NoNewWindow -PassThru `
+        -RedirectStandardInput $outFile `
+        -RedirectStandardOutput $listOut `
+        -RedirectStandardError $listErr
+    $null = $verifyProc.Handle
+    if (-not $verifyProc.WaitForExit($TimeoutSec * 1000)) {
+        Write-Host "pg_restore --list did not finish in ${TimeoutSec}s; killing it" -ForegroundColor Red
+        & taskkill /T /F /PID $verifyProc.Id | Out-Host
+        throw "pg_restore --list timed out after ${TimeoutSec}s (dump not verified; migrate aborted)"
+    }
+    if ($verifyProc.ExitCode -ne 0) {
+        $verr = if (Test-Path $listErr) { Get-Content $listErr -Raw } else { "" }
+        throw "pg_restore --list failed (exit $($verifyProc.ExitCode)); dump not verified, migrate aborted: $verr"
+    }
+    $toc = if (Test-Path $listOut) { Get-Content $listOut -Raw } else { "" }
+    if (-not $toc -or $toc.Trim().Length -lt 1) {
+        throw "pg_restore --list produced empty TOC; dump not verified, migrate aborted"
+    }
+    Write-Host "pg_dump verified (size + TOC OK)"
+
+    # Retention: keep newest N dumps (and matching TOC sidecars).
+    $dumps = @(Get-ChildItem -Path $backupRoot -Filter "seim_prod-*.dump" | Sort-Object LastWriteTime -Descending)
+    if ($dumps.Count -gt $DbBackupKeep) {
+        $dumps | Select-Object -Skip $DbBackupKeep | ForEach-Object {
+            $stem = [System.IO.Path]::GetFileNameWithoutExtension($_.Name)
+            Remove-Item -Force $_.FullName -ErrorAction SilentlyContinue
+            Remove-Item -Force (Join-Path $backupRoot ($stem + ".toc.txt")) -ErrorAction SilentlyContinue
+            Remove-Item -Force (Join-Path $backupRoot ($stem + ".toc.err")) -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Invoke-MigrateService([string]$Project, [string]$Compose, [string]$EnvPath, [int]$TimeoutSec) {
+    # One-shot migrate profile (does not stay running). Requires db healthy.
+    $args = @(
+        "compose", "-p", $Project, "-f", $Compose, "--env-file", $EnvPath,
+        "--profile", "migrate",
+        "run", "--rm", "migrate"
+    )
+    $code = Invoke-Bounded $args $TimeoutSec "docker compose run migrate"
+    if ($null -eq $code) { throw "docker compose run migrate timed out after ${TimeoutSec}s" }
+    if ($code -ne 0) { throw "docker compose run migrate failed (exit $code)" }
+}
+
+function Ensure-LocalRegistry([int]$TimeoutSec) {
+    if (-not (Test-Path $RegistryCompose)) {
+        throw "Missing $RegistryCompose - local registry compose file required"
+    }
+    Write-Host "Ensuring local registry at $LocalRegistry (loopback only)"
+    $upArgs = @(
+        "compose", "-f", $RegistryCompose, "--env-file", $EnvFile,
+        "up", "-d", "--wait", "--wait-timeout", "60"
+    )
+    $code = Invoke-Bounded $upArgs $TimeoutSec "docker compose up registry"
+    if ($null -eq $code) { throw "local registry up timed out after ${TimeoutSec}s" }
+    if ($code -ne 0) { throw "local registry up failed (exit $code)" }
+}
+
+function Publish-ImageTags([string]$AppImage, [string]$ToeflImage, [switch]$AlsoLastGood) {
+    $targets = @($AppImage, $ToeflImage)
+    if ($AlsoLastGood) {
+        $targets += @(($AppImage -replace ':[^:]+$', ':last-good'), ($ToeflImage -replace ':[^:]+$', ':last-good'))
+    }
+    foreach ($t in $targets) {
+        Write-Host "docker push $t"
+        $code = Invoke-Bounded @("push", $t) 120 "docker push $t"
+        if ($null -eq $code) { throw "docker push $t timed out" }
+        if ($code -ne 0) { throw "docker push $t failed (exit $code)" }
+    }
+}
+
+function Set-LastGoodTags([string]$AppImage, [string]$ToeflImage) {
+    $appGood = ($AppImage -replace ':[^:]+$', ':last-good')
+    $toeflGood = ($ToeflImage -replace ':[^:]+$', ':last-good')
+    foreach ($pair in @(@($AppImage, $appGood), @($ToeflImage, $toeflGood))) {
+        Write-Host "docker tag $($pair[0]) -> $($pair[1])"
+        $code = Invoke-Bounded @("tag", $pair[0], $pair[1]) 30 "docker tag $($pair[1])"
+        if ($null -eq $code -or $code -ne 0) { throw "docker tag $($pair[1]) failed" }
+    }
+    if (-not $SkipRegistryPush) {
+        Publish-ImageTags -AppImage $appGood -ToeflImage $toeflGood
+    }
+}
+
+function Get-AvailableMemoryGiB {
+    if ($IsLinux) {
+        $avail = (Select-String -Path /proc/meminfo -Pattern '^MemAvailable:\s+(\d+)' -ErrorAction SilentlyContinue).Matches.Groups[1].Value
+        if ($avail) { return [double]$avail / (1024.0 * 1024.0) }
+    }
+    if (-not ($IsLinux -or $IsMacOS)) {
+        $os = Get-CimInstance Win32_OperatingSystem
+        return [double]$os.FreePhysicalMemory / (1024.0 * 1024.0)
+    }
+    return [double]::MaxValue
+}
+
+function Assert-SufficientMemory([double]$MinGiB) {
+    $free = Get-AvailableMemoryGiB
+    Write-Host ("Available memory: {0:N2} GiB (minimum {1:N2} GiB)" -f $free, $MinGiB)
+    if ($free -lt $MinGiB) {
+        throw ("Aborting deploy: free memory {0:N2} GiB is below {1:N2} GiB (blue-green needs headroom for a second web/celery)" -f $free, $MinGiB)
+    }
+}
+
+function Get-ComposeServiceIds([string]$Project, [string]$Compose, [string]$EnvPath, [string]$Service) {
+    $out = & docker compose -p $Project -f $Compose --env-file $EnvPath ps -q $Service 2>$null
+    return @($out | Where-Object { $_ -and $_.Trim() } | ForEach-Object { $_.Trim() })
+}
+
+function Wait-ContainersHealthy([string[]]$Ids, [int]$TimeoutSec) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    foreach ($id in $Ids) {
+        $ok = $false
+        while ((Get-Date) -lt $deadline) {
+            $health = (& docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' $id 2>$null)
+            if ($health -eq "healthy" -or $health -eq "running") {
+                # Prefer explicit healthy when a healthcheck exists.
+                $hasHc = (& docker inspect --format '{{if .State.Health}}yes{{else}}no{{end}}' $id 2>$null)
+                if ($hasHc -eq "no" -and $health -eq "running") { $ok = $true; break }
+                if ($health -eq "healthy") { $ok = $true; break }
+            }
+            Start-Sleep -Seconds 3
+        }
+        if (-not $ok) { throw "Container $id did not become healthy within ${TimeoutSec}s" }
+    }
+}
+
+function Invoke-BlueGreenRollout(
+    [string]$Project,
+    [string]$Compose,
+    [string]$EnvPath,
+    [string]$Service,
+    [int]$TimeoutSec,
+    [scriptblock]$AfterNewHealthy = $null
+) {
+    # Port of docker-rollout: scale to 2x, wait for new healthy, optional hook, then retire old. No container_name/ports on service.
+    $oldIds = Get-ComposeServiceIds $Project $Compose $EnvPath $Service
+    if ($oldIds.Count -eq 0) {
+        Write-Host "Cold start $Service"
+        $code = Invoke-Bounded @(
+            "compose", "-p", $Project, "-f", $Compose, "--env-file", $EnvPath,
+            "up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout", "$TimeoutSec", $Service
+        ) $TimeoutSec "compose up $Service"
+        if ($null -eq $code -or $code -ne 0) { throw "compose up $Service failed" }
+        if ($AfterNewHealthy) { & $AfterNewHealthy }
+        return
+    }
+    $scale = $oldIds.Count * 2
+    Write-Host "Scaling $Service to $scale (keeping $($oldIds.Count) old)"
+    $code = Invoke-Bounded @(
+        "compose", "-p", $Project, "-f", $Compose, "--env-file", $EnvPath,
+        "up", "-d", "--no-build", "--no-deps", "--no-recreate", "--scale", "$Service=$scale", $Service
+    ) $TimeoutSec "compose scale $Service"
+    if ($null -eq $code -or $code -ne 0) { throw "compose scale $Service failed" }
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    $newIds = @()
+    while ((Get-Date) -lt $deadline) {
+        $all = Get-ComposeServiceIds $Project $Compose $EnvPath $Service
+        $newIds = @($all | Where-Object { $oldIds -notcontains $_ })
+        if ($newIds.Count -ge $oldIds.Count) { break }
+        Start-Sleep -Seconds 3
+    }
+    if ($newIds.Count -lt $oldIds.Count) {
+        throw "Timed out waiting for new $Service containers (have $($newIds.Count), need $($oldIds.Count))"
+    }
+    Wait-ContainersHealthy -Ids $newIds -TimeoutSec ([Math]::Max(30, [int]($deadline - (Get-Date)).TotalSeconds))
+    if ($AfterNewHealthy) { & $AfterNewHealthy }
+    Write-Host "Retiring old $Service containers: $($oldIds -join ', ')"
+    foreach ($id in $oldIds) {
+        $null = Invoke-Bounded @("stop", $id) 60 "docker stop $id"
+        $null = Invoke-Bounded @("rm", $id) 30 "docker rm $id"
+    }
+}
+
+function Get-CaddyHostPorts {
+    # Host ports Caddy publishes (see docker-compose.local-prod.yml).
+    return @($CaddyHttpPort, $CaddyAltPort) | Where-Object { $_ -and "$_" -match '^\d+$' } | Select-Object -Unique
+}
+
+function Get-ContainersPublishingHostPorts([string[]]$Ports) {
+    # Prefer docker ps publish filters over hard-coded container names (cutover-safe).
+    $ids = [System.Collections.Generic.List[string]]::new()
+    foreach ($port in $Ports) {
+        $found = & docker ps -q --filter "publish=$port" 2>$null
+        foreach ($line in @($found)) {
+            $id = if ($null -eq $line) { "" } else { "$line".Trim() }
+            if ($id -and -not $ids.Contains($id)) { $ids.Add($id) }
+        }
+    }
+    return @($ids)
+}
+
+function Stop-PortOwnersForHandoff([string[]]$ContainerIds) {
+    # Narrow window: stop only the current host-port owners (do not rm; volumes untouched).
+    $stopped = [System.Collections.Generic.List[string]]::new()
+    foreach ($id in $ContainerIds) {
+        if (-not $id) { continue }
+        Write-Host "Releasing host ports held by container $id (stop only; kept for rollback)"
+        $code = Invoke-Bounded @("stop", $id) 60 "docker stop $id (caddy port handoff)"
+        if ($null -eq $code) { throw "docker stop $id timed out during caddy port handoff" }
+        if ($code -ne 0) { throw "docker stop $id failed during caddy port handoff (exit $code)" }
+        $stopped.Add($id)
+    }
+    return @($stopped)
+}
+
+function Restore-PortOwners([string[]]$ContainerIds) {
+    # Bring previous port owners back (same container + published ports). Never touches volumes.
+    foreach ($id in $ContainerIds) {
+        if (-not $id) { continue }
+        Write-Host "Restoring previous port owner container $id"
+        $code = Invoke-Bounded @("start", $id) 60 "docker start $id (caddy handoff rollback)"
+        if ($null -eq $code -or $code -ne 0) {
+            Write-Host "::error::Failed to restore port owner $id after caddy handoff failure (exit $code)"
+        }
+    }
+}
+
+function Invoke-CaddyUp([string[]]$ProfileArgs, [int]$UpTimeout, [int]$WaitTimeout) {
+    # Safe cutover: new web is already healthy on the internal network. Free Caddy's host
+    # ports only if a non-caddy container still publishes them, then `up --no-deps --wait`
+    # (never --remove-orphans here — that can delete unrelated services). On failure,
+    # restart the previous port owners so the site returns as it was.
+    $ports = @(Get-CaddyHostPorts)
+    Write-Step "Starting caddy (host ports $($ports -join ', ')) with port handoff"
+    $caddyIds = @(Get-ComposeServiceIds $ProjectName $ComposeFile $EnvFile "caddy")
+    $publishers = @(Get-ContainersPublishingHostPorts -Ports $ports)
+    $blockers = @($publishers | Where-Object { $_ -and ($caddyIds -notcontains $_) })
+    $stoppedForHandoff = @()
+    if ($blockers.Count -gt 0) {
+        Write-Host ("Port conflict before caddy up: {0} (releasing, then --no-deps)" -f ($blockers -join ', '))
+        $stoppedForHandoff = @(Stop-PortOwnersForHandoff -ContainerIds $blockers)
+    } else {
+        Write-Host "No non-caddy publisher on ports $($ports -join ', '); starting caddy with --no-deps"
+    }
+
+    $handoffFailed = $false
+    try {
+        $proxyArgs = @("compose", "-p", $ProjectName, "-f", $ComposeFile, "--env-file", $EnvFile) + $ProfileArgs + @(
+            "up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout", "$WaitTimeout", "caddy")
+        $proxyExit = Invoke-Bounded $proxyArgs $UpTimeout "compose up caddy"
+        if ($null -eq $proxyExit) { throw "compose up caddy timed out after ${UpTimeout}s" }
+        if ($proxyExit -ne 0) { throw "compose up caddy failed (exit $proxyExit)" }
+
+        $newCaddyIds = @(Get-ComposeServiceIds $ProjectName $ComposeFile $EnvFile "caddy")
+        if ($newCaddyIds.Count -eq 0) { throw "compose up caddy reported success but no caddy container id" }
+        Wait-ContainersHealthy -Ids $newCaddyIds -TimeoutSec ([Math]::Min(60, [Math]::Max(15, $WaitTimeout)))
+    } catch {
+        $handoffFailed = $true
+        Write-Host "Caddy handoff failed; rolling back previous port owners" -ForegroundColor Red
+        # Drop a failed/partial caddy so it cannot keep holding the host ports.
+        $partialCaddy = @(Get-ComposeServiceIds $ProjectName $ComposeFile $EnvFile "caddy")
+        foreach ($cid in $partialCaddy) {
+            $null = Invoke-Bounded @("stop", $cid) 60 "docker stop $cid (failed caddy)"
+            $null = Invoke-Bounded @("rm", $cid) 30 "docker rm $cid (failed caddy)"
+        }
+        Restore-PortOwners -ContainerIds $stoppedForHandoff
+        throw
+    } finally {
+        if ($handoffFailed) {
+            Write-Host "Caddy cutover rolled back; deploy must exit non-zero" -ForegroundColor Yellow
+        }
+    }
+}
+
+function Invoke-ProfileTailServices([string[]]$ProfileArgs, [int]$UpTimeout, [int]$WaitTimeout) {
+    $services = @()
+    if ($ProfileArgs -contains "cloudflare") { $services += "cloudflared" }
+    if ($ProfileArgs -contains "autoheal") { $services += "autoheal" }
+    if ($services.Count -eq 0) { return }
+    Write-Step "Starting profile services: $($services -join ', ')"
+    $tailArgs = @("compose", "-p", $ProjectName, "-f", $ComposeFile, "--env-file", $EnvFile) + $ProfileArgs + @(
+        "up", "-d", "--no-build", "--remove-orphans", "--wait", "--wait-timeout", "$WaitTimeout") + $services
+    $tailExit = Invoke-Bounded $tailArgs $UpTimeout "compose up profile tail"
+    if ($null -eq $tailExit) { throw "compose up $($services -join '/') timed out after ${UpTimeout}s" }
+    if ($tailExit -ne 0) { throw "compose up $($services -join '/') failed (exit $tailExit)" }
+}
+
+function Invoke-BeatBounce([string]$Project, [string]$Compose, [string]$EnvPath, [int]$TimeoutSec) {
+    Write-Host "celery-beat: stop then start (single replica)"
+    $null = Invoke-Bounded @(
+        "compose", "-p", $Project, "-f", $Compose, "--env-file", $EnvPath, "stop", "celery-beat"
+    ) 60 "compose stop celery-beat"
+    $code = Invoke-Bounded @(
+        "compose", "-p", $Project, "-f", $Compose, "--env-file", $EnvPath,
+        "up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout", "$TimeoutSec", "celery-beat"
+    ) $TimeoutSec "compose up celery-beat"
+    if ($null -eq $code -or $code -ne 0) { throw "compose up celery-beat failed" }
+}
+
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
     throw "Docker CLI not found. Start Docker Desktop and retry."
 }
@@ -130,6 +503,18 @@ Copy env.local-prod.example to .env.local-prod and configure secrets first.
 "@
 }
 
+if ($env:LOCAL_REGISTRY) {
+    $LocalRegistry = $env:LOCAL_REGISTRY.Trim()
+} else {
+    $fromEnv = Get-EnvFileValue $EnvFile "LOCAL_REGISTRY" ""
+    if ($fromEnv) { $LocalRegistry = $fromEnv }
+}
+$env:LOCAL_REGISTRY = $LocalRegistry
+if (-not $env:LOCAL_REGISTRY_PORT) {
+    $portPart = ($LocalRegistry -split ":", 2)[-1]
+    if ($portPart -match '^\d+$') { $env:LOCAL_REGISTRY_PORT = $portPart }
+}
+
 if (-not $SkipPull) {
     Write-Step "Pulling latest git changes"
     git pull --ff-only
@@ -138,11 +523,20 @@ if (-not $SkipPull) {
 # Stamp the build with the deployed commit (tester version badge / settings.BUILD_COMMIT, and the
 # GlitchTip release unless SENTRY_RELEASE is set). It is a build arg baked into the image, so
 # -SkipBuild reuses the running images and keeps their release.
-try {
-    $env:GIT_COMMIT = (git rev-parse HEAD).Trim()
-} catch {
-    $env:GIT_COMMIT = ""
+# SEIM_IMAGE_TAG may be pre-set (tests / pinned rollback); otherwise use git HEAD.
+if (-not $env:SEIM_IMAGE_TAG) {
+    try {
+        $env:GIT_COMMIT = (git rev-parse HEAD).Trim()
+    } catch {
+        $env:GIT_COMMIT = ""
+    }
+    if (-not $env:GIT_COMMIT) { throw "Could not resolve git HEAD for SEIM_IMAGE_TAG" }
+    $env:SEIM_IMAGE_TAG = $env:GIT_COMMIT
+} else {
+    if (-not $env:GIT_COMMIT) { $env:GIT_COMMIT = $env:SEIM_IMAGE_TAG }
 }
+$AppImage = "$LocalRegistry/seim-app:$($env:SEIM_IMAGE_TAG)"
+$ToeflImage = "$LocalRegistry/seim-toefl:$($env:SEIM_IMAGE_TAG)"
 
 Write-Step "Taking the maintenance lock ($LockRepo run $LockRunId, wait up to ${LockWaitSec}s)"
 try {
@@ -157,9 +551,12 @@ $recovered = $false
 try {
     $heartbeat = Start-MaintenanceLockHeartbeat -Repo $LockRepo -RunId $LockRunId -TtlSeconds $LockTtlSec
 
+    Ensure-LocalRegistry -TimeoutSec (Get-StepTimeout $RegistryTimeoutSec "local registry")
+    Assert-LockHeld $heartbeat
+
     if (-not $SkipBuild) {
         $buildTimeout = Get-StepTimeout $BuildTimeoutSec "the build"
-        Write-Step "Building production images (web, celery, celery-beat, toefl) (hard timeout ${buildTimeout}s)"
+        Write-Step "Building images tagged $AppImage (and toefl) (hard timeout ${buildTimeout}s)"
         $buildArgs = @(
             "compose", "-p", $ProjectName,
             "-f", $ComposeFile,
@@ -169,35 +566,94 @@ try {
         if ($NoCache) {
             $buildArgs += "--no-cache"
         }
-        # Build toefl too so its tag always matches the deployed commit and `up` recreates it.
+        # Build tags as image: LOCAL_REGISTRY/seim-app:SEIM_IMAGE_TAG (and seim-toefl).
         $buildArgs += @("web", "celery", "celery-beat", "toefl")
         $buildExit = Invoke-Bounded $buildArgs $buildTimeout "docker compose build"
         if ($null -eq $buildExit) { throw "docker compose build timed out after ${buildTimeout}s" }
         if ($buildExit -ne 0) { throw "docker compose build failed (exit $buildExit)" }
+
+        if (-not $SkipRegistryPush) {
+            Write-Step "Pushing SHA tags to local registry $LocalRegistry"
+            Publish-ImageTags -AppImage $AppImage -ToeflImage $ToeflImage
+        }
+    } else {
+        Write-Step "SkipBuild: using existing tag $AppImage"
+        if (-not $SkipRegistryPush) {
+            # Prefer the exact SHA from the local registry when rebuilding was skipped.
+            $null = Invoke-Bounded @("pull", $AppImage) 120 "docker pull $AppImage"
+            $null = Invoke-Bounded @("pull", $ToeflImage) 120 "docker pull $ToeflImage"
+        }
     }
     Assert-LockHeld $heartbeat
+
+    # Data plane first so pg_dump / migrate can talk to a healthy Postgres before app rollout.
+    $dataUpTimeout = Get-StepTimeout $ComposeWaitTimeoutSec "db/redis up"
+    Write-Step "Ensuring db and redis are up (hard timeout ${dataUpTimeout}s)"
+    $dataUpArgs = @(
+        "compose", "-p", $ProjectName, "-f", $ComposeFile, "--env-file", $EnvFile,
+        "up", "-d", "--no-build", "--wait", "--wait-timeout", "$ComposeWaitTimeoutSec", "db", "redis")
+    $dataUpExit = Invoke-Bounded $dataUpArgs $dataUpTimeout "docker compose up db redis"
+    if ($null -eq $dataUpExit) { throw "docker compose up db redis timed out after ${dataUpTimeout}s" }
+    if ($dataUpExit -ne 0) { throw "docker compose up db redis failed (exit $dataUpExit)" }
+    Assert-LockHeld $heartbeat
+
+    Assert-SufficientMemory -MinGiB $MinFreeMemoryGiB
+    Assert-LockHeld $heartbeat
+
+    if (-not $SkipDbBackup) {
+        $backupTimeout = Get-StepTimeout $DbBackupTimeoutSec "pg_dump"
+        Write-Step "Pre-migrate database backup (pg_dump, hard timeout ${backupTimeout}s)"
+        Invoke-PreMigrateDbBackup -Project $ProjectName -Compose $ComposeFile -EnvPath $EnvFile -TimeoutSec $backupTimeout
+        Assert-LockHeld $heartbeat
+    }
+
+    if (-not $SkipMigrate) {
+        $migrateTimeout = Get-StepTimeout $MigrateTimeoutSec "migrate"
+        Write-Step "Applying migrations (one-shot migrate service, hard timeout ${migrateTimeout}s)"
+        Invoke-MigrateService -Project $ProjectName -Compose $ComposeFile -EnvPath $EnvFile -TimeoutSec $migrateTimeout
+        Assert-LockHeld $heartbeat
+    }
 
     # Include the named-tunnel profile when a token is configured; otherwise
     # --remove-orphans would tear down the running cloudflared container.
     $profileArgs = @()
     $tokenLine = Select-String -Path $EnvFile -Pattern '^\s*CLOUDFLARE_TUNNEL_TOKEN\s*=\s*\S+' -ErrorAction SilentlyContinue
     if ($tokenLine) {
-        $profileArgs = @("--profile", "cloudflare")
+        $profileArgs += @("--profile", "cloudflare")
+    }
+    $autohealLine = Select-String -Path $EnvFile -Pattern '^\s*SEIM_AUTOHEAL\s*=\s*(1|true|yes)\s*$' -ErrorAction SilentlyContinue
+    if ($autohealLine -or ($env:SEIM_AUTOHEAL -match '^(1|true|yes)$')) {
+        $profileArgs += @("--profile", "autoheal")
     }
 
     $upTimeout = Get-StepTimeout $ComposeUpTimeoutSec "docker compose up"
-    Write-Step "Starting / updating stack $($profileArgs -join ' ') (hard timeout ${upTimeout}s)"
-    $upArgs = @("compose", "-p", $ProjectName, "-f", $ComposeFile, "--env-file", $EnvFile) + $profileArgs + @(
-        "up", "-d", "--no-build", "--remove-orphans", "--wait", "--wait-timeout", "$ComposeWaitTimeoutSec")
-    $upExit = Invoke-Bounded $upArgs $upTimeout "docker compose up"
-    if ($null -eq $upExit) {
-        # The hang seen on this machine: containers recreated but never started. Start what compose left in Created
-        # (still holding the lock, so Otto stays off); the health check below decides the job.
-        $recovered = $true
-        Write-Step "Fallback: starting $ProjectName containers left in Created state ($($StartOrder -join ', '))"
-        Invoke-CreatedContainerStart -Project $ProjectName -PerContainerSec $StartTimeoutSec -TotalSec (Get-StepTimeout $FallbackTimeoutSec "the fallback")
-    } elseif ($upExit -ne 0) {
-        throw "docker compose up failed (exit $upExit)"
+    if ($SkipRollout) {
+        Write-Step "Starting / updating stack (no blue-green) $($profileArgs -join ' ') (hard timeout ${upTimeout}s)"
+        $upArgs = @("compose", "-p", $ProjectName, "-f", $ComposeFile, "--env-file", $EnvFile) + $profileArgs + @(
+            "up", "-d", "--no-build", "--remove-orphans", "--wait", "--wait-timeout", "$ComposeWaitTimeoutSec")
+        $upExit = Invoke-Bounded $upArgs $upTimeout "docker compose up"
+        if ($null -eq $upExit) {
+            $recovered = $true
+            Write-Step "Fallback: starting $ProjectName containers left in Created state ($($StartOrder -join ', '))"
+            Invoke-CreatedContainerStart -Project $ProjectName -PerContainerSec $StartTimeoutSec -TotalSec (Get-StepTimeout $FallbackTimeoutSec "the fallback")
+        } elseif ($upExit -ne 0) {
+            throw "docker compose up failed (exit $upExit)"
+        }
+    } else {
+        Write-Step "Starting side services (toefl) then blue-green web/celery (Caddy before retiring old web)"
+        $sideArgs = @("compose", "-p", $ProjectName, "-f", $ComposeFile, "--env-file", $EnvFile) + $profileArgs + @(
+            "up", "-d", "--no-build", "--remove-orphans", "--no-deps", "toefl")
+        $null = Invoke-Bounded $sideArgs (Get-StepTimeout 120 "toefl up") "compose up toefl"
+
+        $rolloutTimeout = Get-StepTimeout $RolloutTimeoutSec "blue-green rollout"
+        $startCaddy = { Invoke-CaddyUp -ProfileArgs $profileArgs -UpTimeout $upTimeout -WaitTimeout $ComposeWaitTimeoutSec }
+        Invoke-BlueGreenRollout -Project $ProjectName -Compose $ComposeFile -EnvPath $EnvFile -Service "web" -TimeoutSec $rolloutTimeout -AfterNewHealthy $startCaddy
+        Assert-LockHeld $heartbeat
+        Invoke-BlueGreenRollout -Project $ProjectName -Compose $ComposeFile -EnvPath $EnvFile -Service "celery" -TimeoutSec $rolloutTimeout
+        Assert-LockHeld $heartbeat
+        Invoke-BeatBounce -Project $ProjectName -Compose $ComposeFile -EnvPath $EnvFile -TimeoutSec $rolloutTimeout
+        Assert-LockHeld $heartbeat
+        Invoke-ProfileTailServices -ProfileArgs $profileArgs -UpTimeout $upTimeout -WaitTimeout $ComposeWaitTimeoutSec
     }
     Assert-LockHeld $heartbeat
 
@@ -239,12 +695,39 @@ try {
     if ($recovered) {
         Write-Host "::warning::docker compose up hung and was killed; the stack was started by the fallback and is healthy."
     }
+
+    if (-not $SkipSmoke) {
+        # Post-up stack smoke: compose exec + HTTP only (no ephemeral containers on the runner).
+        $smokeTimeout = Get-StepTimeout $SmokeTimeoutSec "stack smoke test"
+        Write-Step "Smoke-testing running stack (compose exec check --deploy + health URLs)"
+        $smokeScript = Join-Path $PSScriptRoot "smoke-local-prod-image.ps1"
+        $smokeProc = Start-Process -FilePath "pwsh" -ArgumentList @(
+            "-NoProfile", "-File", $smokeScript,
+            "-Project", $ProjectName,
+            "-ComposeFile", $ComposeFile,
+            "-EnvFile", $EnvFile,
+            "-LiveUrl", $HealthUrl,
+            "-ReadyUrl", $FinalHealthUrl,
+            "-TimeoutSec", "$smokeTimeout"
+        ) -NoNewWindow -PassThru
+        $null = $smokeProc.Handle
+        if (-not $smokeProc.WaitForExit(($smokeTimeout + 30) * 1000)) {
+            & taskkill /T /F /PID $smokeProc.Id | Out-Host
+            throw "smoke test timed out after ${smokeTimeout}s"
+        }
+        if ($smokeProc.ExitCode -ne 0) { throw "smoke test failed (exit $($smokeProc.ExitCode))" }
+        Assert-LockHeld $heartbeat
+    }
+
+    Write-Step "Promoting $AppImage to last-good (local registry)"
+    Set-LastGoodTags -AppImage $AppImage -ToeflImage $ToeflImage
 } finally {
     Stop-MaintenanceLockHeartbeat $heartbeat
     Exit-MaintenanceLock -Repo $LockRepo -RunId $LockRunId | Out-Null
 }
 
 Write-Step "Deploy complete"
-Write-Host "App: http://localhost:8020/seim/" -ForegroundColor Green
+Write-Host "App: http://localhost:${CaddyHttpPort}/seim/" -ForegroundColor Green
 Write-Host "Health: $HealthUrl" -ForegroundColor Green
+Write-Host "Image: $AppImage (last-good updated)" -ForegroundColor Green
 $null = Invoke-Bounded @("compose", "-p", $ProjectName, "-f", $ComposeFile, "ps") 30 "docker compose ps"

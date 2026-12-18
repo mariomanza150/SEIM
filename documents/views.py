@@ -848,6 +848,11 @@ class DocumentTypeViewSet(viewsets.ModelViewSet):
                 filename = f"{stem}_{target_student.username}{ext}"
 
         content_type, _ = mimetypes.guess_type(filename)
+        name_l = (filename or "").lower()
+        if name_l.endswith(".docx"):
+            content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        elif name_l.endswith(".pdf"):
+            content_type = "application/pdf"
         response = HttpResponse(
             raw, content_type=content_type or "application/octet-stream"
         )
@@ -962,23 +967,29 @@ class DocumentViewSet(viewsets.ModelViewSet):
             "created_at"
         )
 
+        related = (
+            "application",
+            "application__student",
+            "application__program",
+            "application__status",
+            "type",
+            "uploaded_by",
+            "supersedes",
+        )
+        prefetches = (
+            "uploaded_by__roles",
+            "type__file_type_families",
+            "successors",
+            Prefetch("documentvalidation_set", queryset=val_qs),
+            Prefetch("documentresubmissionrequest_set", queryset=resub_qs),
+            Prefetch("documentcomment_set", queryset=comment_qs),
+        )
+
         # Students can only see their own documents
         qs = (
             Document.objects.filter(Q(uploaded_by=user) | Q(application__student=user))
-            .select_related(
-                "application",
-                "application__student",
-                "application__program",
-                "application__status",
-                "type",
-                "uploaded_by",
-            )
-            .prefetch_related(
-                "uploaded_by__roles",
-                Prefetch("documentvalidation_set", queryset=val_qs),
-                Prefetch("documentresubmissionrequest_set", queryset=resub_qs),
-                Prefetch("documentcomment_set", queryset=comment_qs),
-            )
+            .select_related(*related)
+            .prefetch_related(*prefetches)
         )
 
         # Coordinators and admins can see all documents
@@ -990,19 +1001,7 @@ class DocumentViewSet(viewsets.ModelViewSet):
                 and (user.has_role("coordinator") or user.has_role("admin"))
             )
         ):
-            qs = Document.objects.select_related(
-                "application",
-                "application__student",
-                "application__program",
-                "application__status",
-                "type",
-                "uploaded_by",
-            ).prefetch_related(
-                "uploaded_by__roles",
-                Prefetch("documentvalidation_set", queryset=val_qs),
-                Prefetch("documentresubmissionrequest_set", queryset=resub_qs),
-                Prefetch("documentcomment_set", queryset=comment_qs),
-            )
+            qs = Document.objects.select_related(*related).prefetch_related(*prefetches)
 
         include_superseded = str(
             self.request.query_params.get("include_superseded", "")
@@ -1011,6 +1010,31 @@ class DocumentViewSet(viewsets.ModelViewSet):
         if getattr(self, "action", None) == "list" and not include_superseded:
             qs = qs.filter(successors__isnull=True)
         return qs
+
+    def get_serializer_context(self):
+        """Attach per-request caches so list serialization stays O(1) queries/row."""
+        ctx = super().get_serializer_context()
+        user = self.request.user
+        if getattr(user, "is_authenticated", False):
+            # Populate roles prefetch cache so has_role()/has_any_role() do not
+            # issue EXISTS queries once per document row.
+            roles = list(user.roles.all())
+            cache = getattr(user, "_prefetched_objects_cache", None)
+            if cache is None:
+                user._prefetched_objects_cache = {}
+            user._prefetched_objects_cache["roles"] = roles
+            ctx["viewer_is_document_staff"] = bool(
+                user.is_staff
+                or user.is_superuser
+                or user.has_role("coordinator")
+                or user.has_role("admin")
+            )
+        else:
+            ctx["viewer_is_document_staff"] = False
+        from core.models import InstitutionFeatureSettings
+
+        ctx["institution_feature_settings"] = InstitutionFeatureSettings.get_solo()
+        return ctx
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -1240,6 +1264,16 @@ class DocumentCommentViewSet(viewsets.ModelViewSet):
     serializer_class = DocumentCommentSerializer
     permission_classes = [permissions.IsAuthenticated]
 
+    def _is_staff_commenter(self, user) -> bool:
+        return bool(
+            user.is_staff
+            or user.is_superuser
+            or (
+                hasattr(user, "has_any_role")
+                and user.has_any_role(["coordinator", "admin"])
+            )
+        )
+
     def get_queryset(self):
         """Filter comments based on user permissions."""
         user = self.request.user
@@ -1262,6 +1296,22 @@ class DocumentCommentViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("You cannot comment on this document.")
         serializer.save(author=self.request.user)
         invalidate_application_api_responses(document.application)
+
+    def perform_update(self, serializer):
+        user = self.request.user
+        comment = serializer.instance
+        if not self._is_staff_commenter(user) and comment.author_id != user.id:
+            raise PermissionDenied("You can only edit your own comments.")
+        serializer.save()
+        invalidate_application_api_responses(comment.document.application)
+
+    def perform_destroy(self, instance):
+        user = self.request.user
+        if not self._is_staff_commenter(user) and instance.author_id != user.id:
+            raise PermissionDenied("You can only delete your own comments.")
+        application = instance.document.application
+        instance.delete()
+        invalidate_application_api_responses(application)
 
     @cache_api_response(timeout=300, key_func=_document_comment_list_cache_key)
     def list(self, request, *args, **kwargs):

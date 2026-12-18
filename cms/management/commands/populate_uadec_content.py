@@ -658,10 +658,10 @@ class Command(BaseCommand):
                     {
                         "type": "paragraph",
                         "value": (
-                            "<p><strong>Dra. Lourdes Morales Oyervides</strong><br>"
+                            "<p><strong>International Relations Coordinator</strong><br>"
                             "Coordinadora General de Relaciones Internacionales</p>"
-                            '<p><a href="mailto:lourdesmorales@uadec.edu.mx">'
-                            "lourdesmorales@uadec.edu.mx</a></p>"
+                            '<p><a href="mailto:relaciones.internacionales@uadec.edu.mx">'
+                            "relaciones.internacionales@uadec.edu.mx</a></p>"
                         ),
                     },
                     {

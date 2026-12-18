@@ -57,7 +57,7 @@ error_tracking:
     - { name: seim-web, platform: javascript-vue, env: VITE_SENTRY_DSN, build_time: true }
   # The monitoring hub writes the backend (seim) DSN here on the host serving local-prod and recreates these services.
   deliver:
-    env_file: "%USERPROFILE%\\Documents\\MARIO\\SEIM\\.env.local-prod"
+    env_file: "%USERPROFILE%\\path\\to\\SEIM\\.env.local-prod"
     key: SENTRY_DSN
     extra: { SENTRY_ENVIRONMENT: local-prod }
     compose_project: seim-localprod

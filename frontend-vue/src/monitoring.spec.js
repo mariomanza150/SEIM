@@ -189,11 +189,11 @@ describe('compound secret and name keys', () => {
 describe('ownOriginTargets', () => {
   const match = (targets, url) => targets.some((re) => re.test(url))
   it('matches only relative paths and our exact origin', () => {
-    const t = ownOriginTargets('https://seim.incognitoslw.com')
+    const t = ownOriginTargets('https://seim.example.test')
     expect(match(t, '/api/x')).toBe(true)
-    expect(match(t, 'https://seim.incognitoslw.com/api/x')).toBe(true)
-    expect(match(t, 'https://evil.example/?next=https://seim.incognitoslw.com/')).toBe(false)
-    expect(match(t, 'https://seim.incognitoslw.com.evil.example/')).toBe(false)
+    expect(match(t, 'https://seim.example.test/api/x')).toBe(true)
+    expect(match(t, 'https://evil.example/?next=https://seim.example.test/')).toBe(false)
+    expect(match(t, 'https://seim.example.test.evil.example/')).toBe(false)
     expect(match(t, '//evil.example/x')).toBe(false)
   })
 })

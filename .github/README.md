@@ -8,7 +8,7 @@ Automated workflows for SEIM: quality gates, tests, container scan, E2E, and dep
 
 Runs on: **push** to `main`, `master`, `develop`, `feature/vue-migration`; **pull request** targeting `main`, `master`, `develop`
 
-**Jobs:** Ruff · Bandit + `pip-audit` · mypy (non-blocking) · backend pytest (unit + integration, coverage XML) · Vue Vitest + coverage + Vite build · Docker build (Vue dist + collectstatic) + Trivy SARIF · Locust on pull requests only.
+**Jobs:** Ruff · **Migration safety** (`makemigrations --check` + `django-migration-linter`; PR label `contract-migration` allows intentional contract steps — see `docs/migrations.md`) · Bandit + `pip-audit` · mypy (non-blocking) · backend pytest (unit + integration, coverage XML) · Vue Vitest + coverage + Vite build · Docker build (Vue dist + collectstatic) + Trivy SARIF · Locust on pull requests only.
 
 **Secrets:** `CODECOV_TOKEN` — required on same-repo CI so coverage uploads to Codecov. Missing token **fails the job** (`scripts/check_codecov_ci.py`). Fork PRs skip the token requirement because GitHub does not expose secrets. Coverage artifacts are still generated. The hard pytest gate is `--cov-fail-under=80`. See setup below.
 
@@ -35,22 +35,25 @@ Runs on: **after CI succeeds** on `main` / `master`, or `workflow_dispatch`
 **One-time setup:**
 
 1. Copy `env.local-prod.example` → `.env.local-prod` (if not already done).
-2. GitHub → **Settings → Actions → Runners → New self-hosted runner** (Windows x64). Extract to e.g. `C:\actions-runner\seim-localprod`.
-3. Register with labels `self-hosted,windows,local-prod`:
+2. Set a **machine** environment variable `SEIM_REPO` to the absolute path of the local SEIM clone used by the runner (never commit host paths). Optionally set `SEIM_DB_BACKUP_DIR` for pre-migrate `pg_dump` output (default `backups/local-prod` under the repo).
+3. GitHub → **Settings → Actions → Runners → New self-hosted runner** (Windows x64). Extract to a local runner directory (example placeholder: `C:\actions-runner\seim-localprod`).
+4. Register with labels `self-hosted,windows,local-prod`:
    ```powershell
    $env:RUNNER_TOKEN = "<registration-token>"
-   .\scripts\setup-local-prod-runner.ps1 -RunnerDir "C:\actions-runner\seim-localprod"
-   cd C:\actions-runner\seim-localprod
+   .\scripts\setup-local-prod-runner.ps1 -RunnerDir "<runner-dir>"
+   cd <runner-dir>
    .\svc.cmd install
    .\svc.cmd start
    ```
-4. Once per machine, elevated: create `C:\ProgramData\ops` for the maintenance lock and give every runner account
-   Modify on it (it finds the runner services/tasks itself, or pass `-Account`):
+5. Once per machine, elevated: create the maintenance-lock directory (`%ProgramData%\ops`) and give every runner account Modify on it:
    ```powershell
    .\scripts\setup-maintenance-lock-dir.ps1
    ```
-   On win-a8 the SEIM, local-ai-stack and Cataloqui runners run as `WIN-A82J3T7T7M5\Rene Montes` (scheduled tasks).
-5. Push to `main` → CI green → **Deploy local-prod** runs automatically.
+6. Push to `main` → CI green → **Deploy local-prod** runs automatically.
+
+**Migrate path:** deploy brings up `db`/`redis`, takes a `pg_dump`, **verifies** it (`size >= SEIM_DB_BACKUP_MIN_BYTES` + `pg_restore --list`), then runs the one-shot Compose `migrate` profile and rolls out app containers. An unverified dump aborts the deploy before migrate. Web startup no longer runs `migrate` (schema is the migrate profile). `scripts/local-prod-web-entry.sh` still runs `collectstatic --noinput` **before** gunicorn so WhiteNoise sees a populated `STATIC_ROOT` (statics are also baked in `Dockerfile.prod`).
+
+**Local registry (no GHCR):** `deploy/docker-compose.registry.yml` runs `registry:2` on `127.0.0.1:${LOCAL_REGISTRY_PORT:-5000}` only. Deploy builds `LOCAL_REGISTRY/seim-app:<git-sha>` (and `seim-toefl`), pushes the SHA tag, deploys that exact tag, then smoke-tests the **running** stack (`docker compose exec` + `/health/live/` + `/health/` — no `docker run`), then promotes `last-good` after health passes. Configure Docker Engine `insecure-registries` for the loopback address. Do not use a GitHub token or GHCR on this path.
 
 **Maintenance lock and timeouts:** the deploy takes the machine-wide maintenance lock
 (`C:\ProgramData\ops\maintenance.lock`, `scripts/maintenance-lock.ps1`, same protocol as local-ai-stack) before the

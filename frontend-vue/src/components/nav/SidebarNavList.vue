@@ -68,6 +68,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { navItemMatchesRoute } from '@/utils/navRouteMatch'
 import { readCollapsedSections, writeCollapsedSections } from '@/utils/sidebarPrefs'
 
 const props = defineProps({
@@ -135,7 +136,7 @@ watch(
   (name) => {
     if (!name || !props.collapsible) return
     const owner = visibleSections.value.find((section) =>
-      section.items.some((item) => item.to?.name === name),
+      section.items.some((item) => navItemMatchesRoute(item, name)),
     )
     if (owner && collapsed.value[owner.key]) {
       toggleSection(owner.key)
@@ -162,9 +163,16 @@ function emitNavigate() {
 </script>
 
 <style scoped>
+.seim-sidebar-nav :deep(.list-group-item) {
+  min-height: 2.75rem;
+  display: flex;
+  align-items: center;
+}
+
 .seim-sidebar-nav__section-toggle {
   font-size: 0.8rem;
   letter-spacing: 0.02em;
+  min-height: 2.75rem;
 }
 
 .seim-sidebar-nav__section-toggle:hover,
