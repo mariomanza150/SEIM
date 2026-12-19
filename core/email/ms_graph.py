@@ -42,6 +42,16 @@ HTTP_TIMEOUT = 30
 # error_description — it can contain account identifiers.
 _SAFE_OAUTH_ERROR_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
+# Device-code poll outcomes that mean the user cancelled, denied, or the code
+# expired. These are expected terminal states — log at warning, not error.
+_DEVICE_CODE_TERMINAL_USER_ERRORS = frozenset(
+    {
+        "authorization_declined",
+        "expired_token",
+        "access_denied",
+    }
+)
+
 RECONNECT_MESSAGE = (
     "Microsoft Graph email reconnect required. "
     "Run: python manage.py ms_graph_device_code"
@@ -452,13 +462,18 @@ def poll_device_code(
             if isinstance(error, str) and _SAFE_OAUTH_ERROR_RE.match(error)
             else None
         )
-        logger.error(
-            "Device code poll failed (HTTP %s, error=%s)",
-            response.status_code,
-            safe_error or "unknown",
-        )
+        log_message = "Device code poll failed (HTTP %s, error=%s)"
+        log_args = (response.status_code, safe_error or "unknown")
+        if error in _DEVICE_CODE_TERMINAL_USER_ERRORS:
+            # User declined / denied / code expired: stop polling; do not page
+            # operators via error-level GlitchTip events.
+            logger.warning(log_message, *log_args)
+        else:
+            logger.error(log_message, *log_args)
         raise MicrosoftGraphAuthError(
-            f"Device code authorization failed (error={safe_error or response.status_code})"
+            f"Device code authorization failed (error={safe_error or response.status_code})",
+            error_code=safe_error,
+            http_status=response.status_code,
         )
 
     raise MicrosoftGraphAuthError("Device code authorization timed out")
