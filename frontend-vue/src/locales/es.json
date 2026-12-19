@@ -28,7 +28,8 @@
   "pagination": {
     "previous": "Anterior",
     "next": "Siguiente",
-    "pageNumberAria": "Página {n}"
+    "pageNumberAria": "Página {n}",
+    "pageOf": "{page} / {total}"
   },
   "common": {
     "close": "Cerrar",
@@ -1344,7 +1345,10 @@
     "optionsHelp": "Una opción por línea como Etiqueta|valor.",
     "preview": "Vista previa",
     "showPreview": "Mostrar vista previa",
-    "hidePreview": "Ocultar vista previa"
+    "hidePreview": "Ocultar vista previa",
+    "moveFieldUp": "Mover campo hacia arriba",
+    "moveFieldDown": "Mover campo hacia abajo",
+    "removeField": "Eliminar campo"
   },
   "adminData": {
     "title": "Gestión de datos",
@@ -1848,6 +1852,10 @@
     "loadError": "No se pudieron cargar los programas.",
     "emptyPrograms": "No hay programas activos disponibles para comparar.",
     "pickerLabel": "Programas a comparar ({current} / {max})",
+    "searchPlaceholder": "Buscar programas por nombre…",
+    "loadMore": "Cargar más",
+    "loadingMore": "Cargando…",
+    "noSearchResults": "Ningún programa coincide con esta búsqueda.",
     "clearSelection": "Borrar selección",
     "hintChooseTwo": "Elige al menos dos programas para ver la tabla comparativa.",
     "colCriterion": "Criterio",
@@ -1869,6 +1877,9 @@
     "dateRangeSeparator": "–",
     "newApplication": "Nueva solicitud",
     "emDash": "—"
+  },
+  "opsNotices": {
+    "title": "Aviso de operaciones:"
   },
   "dashboard": {
     "mainNavAria": "Navegación principal",

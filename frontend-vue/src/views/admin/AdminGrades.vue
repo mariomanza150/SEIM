@@ -48,16 +48,16 @@
                 <label class="form-label">{{ t('adminGrades.fields.description') }}</label>
                 <textarea v-model="newScale.description" class="form-control" rows="2" />
               </div>
-              <div class="row g-2 mb-2">
-                <div class="col-4">
+              <div class="row g-2 mb-2" data-testid="admin-grades-new-scale-numeric">
+                <div class="col-12 col-md-4">
                   <label class="form-label">{{ t('adminGrades.fields.minValue') }}</label>
                   <input v-model.number="newScale.min_value" class="form-control" type="number" step="any" />
                 </div>
-                <div class="col-4">
+                <div class="col-12 col-md-4">
                   <label class="form-label">{{ t('adminGrades.fields.maxValue') }}</label>
                   <input v-model.number="newScale.max_value" class="form-control" type="number" step="any" />
                 </div>
-                <div class="col-4">
+                <div class="col-12 col-md-4">
                   <label class="form-label">{{ t('adminGrades.fields.passingValue') }}</label>
                   <input v-model.number="newScale.passing_value" class="form-control" type="number" step="any" />
                 </div>

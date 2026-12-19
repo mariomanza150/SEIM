@@ -32,4 +32,19 @@ describe('ResponsiveList', () => {
     expect(wrapper.find('[data-testid="mobile-row-0"]').text()).toContain('Alpha')
     expect(wrapper.find('[data-testid="mobile-row-1"]').text()).toContain('Beta')
   })
+
+  it('wraps long identifiers in mobile card values', () => {
+    const longId = `${'verylongidentifier'.repeat(5)}@example.com`
+    const wrapper = mount(ResponsiveList, {
+      props: {
+        items: [{ id: '1', email: longId }],
+        columns: [{ key: 'email', label: 'Email' }],
+        mobileTestId: 'mobile-row',
+      },
+    })
+    const value = wrapper.get('[data-testid="responsive-list-value"]')
+    expect(value.text()).toBe(longId)
+    expect(value.classes()).toContain('seim-responsive-list__value')
+    expect(value.classes()).toContain('col-7')
+  })
 })

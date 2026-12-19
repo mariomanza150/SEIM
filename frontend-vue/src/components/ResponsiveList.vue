@@ -14,8 +14,8 @@
           <slot name="mobile-card" :item="item" :index="index">
             <dl class="row mb-0 seim-responsive-list__dl">
               <template v-for="col in columns" :key="col.key">
-                <dt class="col-5 text-muted small">{{ col.label }}</dt>
-                <dd class="col-7 mb-2">
+                <dt class="col-5 text-muted small seim-responsive-list__term">{{ col.label }}</dt>
+                <dd class="col-7 mb-2 seim-responsive-list__value" data-testid="responsive-list-value">
                   <slot :name="`col-${col.key}`" :item="item" :value="item[col.key]">
                     {{ formatValue(item, col) }}
                   </slot>
@@ -49,11 +49,32 @@ function formatValue(item, col) {
 </script>
 
 <style scoped>
+.seim-responsive-list__dl {
+  min-width: 0;
+}
+
 .seim-responsive-list__dl dt {
   font-weight: 500;
 }
 
+.seim-responsive-list__term,
+.seim-responsive-list__value {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.seim-responsive-list__value {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
+}
+
 .seim-responsive-list__card {
   border-color: var(--seim-border-color, #dee2e6);
+  overflow: hidden;
+}
+
+.seim-responsive-list__card .card-body {
+  min-width: 0;
 }
 </style>

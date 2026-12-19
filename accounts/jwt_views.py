@@ -5,8 +5,9 @@ Custom JWT views that accept email (instead of username) for Vue.js frontend log
 from django.contrib.auth import get_user_model
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
-from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
+from accounts.token_family import FamilyRefreshToken, FamilyTokenRefreshSerializer
 from core.throttling import BurstRateThrottle
 
 User = get_user_model()
@@ -16,6 +17,7 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
     """Accept 'email' and 'password' for login (Vue app sends email)."""
 
     username_field = "email"
+    token_class = FamilyRefreshToken
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -46,4 +48,11 @@ class CustomTokenObtainPairView(TokenObtainPairView):
     """JWT token view that accepts email + password."""
 
     serializer_class = CustomTokenObtainPairSerializer
+    throttle_classes = [BurstRateThrottle]
+
+
+class CustomTokenRefreshView(TokenRefreshView):
+    """Refresh with token-family reuse detection (revokes the whole family on reuse)."""
+
+    serializer_class = FamilyTokenRefreshSerializer
     throttle_classes = [BurstRateThrottle]
