@@ -74,7 +74,8 @@ if [[ "${DUMP_SIZE}" -lt 100 ]]; then
 fi
 
 # Quick TOC sanity before encrypting (non-destructive).
-docker exec -i "${POSTGRES_CONTAINER}" pg_restore --list - < "${DUMP_FILE}" >/dev/null
+# pg_restore reads stdin only when no filename is given (a bare "-" is treated as a path).
+docker exec -i "${POSTGRES_CONTAINER}" pg_restore --list < "${DUMP_FILE}" >/dev/null
 
 age -r "${AGE_RECIPIENT}" -o "${ENC_FILE}" "${DUMP_FILE}"
 ENC_SIZE="$(wc -c < "${ENC_FILE}" | tr -d ' ')"

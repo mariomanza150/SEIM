@@ -15,7 +15,7 @@ Operator procedure to restore PostgreSQL from a verified custom-format (`pg_dump
    # Size gate (tune threshold for your dataset; deploy default is 1024 bytes)
    wc -c ./restore.dump
    # TOC must list schemas/tables
-   docker exec -i "$POSTGRES_CONTAINER" pg_restore --list - < ./restore.dump | head
+   docker exec -i "$POSTGRES_CONTAINER" pg_restore --list < ./restore.dump | head
    ```
 4. Announce maintenance; stop writers (web/celery) so nothing migrates or writes mid-restore.
 5. Keep a second copy of the dump outside the volume you are about to wipe.
