@@ -79,7 +79,8 @@ log "Dump size OK (${SIZE} bytes)"
 
 log "Running pg_restore --list (TOC)"
 TOC_OUT="${TMP_DIR}/toc.txt"
-docker exec -i "${POSTGRES_CONTAINER}" pg_restore --list - < "${DUMP_FILE}" > "${TOC_OUT}"
+# pg_restore reads stdin only when no filename is given (a bare "-" is treated as a path).
+docker exec -i "${POSTGRES_CONTAINER}" pg_restore --list < "${DUMP_FILE}" > "${TOC_OUT}"
 if ! grep -qE 'TABLE|SCHEMA' "${TOC_OUT}"; then
   echo "ERROR: TOC missing TABLE/SCHEMA entries — dump may be corrupt." >&2
   head -n 40 "${TOC_OUT}" >&2 || true
