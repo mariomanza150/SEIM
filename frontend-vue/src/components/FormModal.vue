@@ -16,11 +16,11 @@
           :class="dialogClass"
         >
           <div class="modal-content">
-            <div class="modal-header">
-              <h5 class="modal-title">{{ title }}</h5>
+            <div class="modal-header seim-form-modal__header">
+              <h5 class="modal-title seim-form-modal__title">{{ title }}</h5>
               <button
                 type="button"
-                class="btn-close"
+                class="btn-close seim-form-modal__close"
                 :aria-label="resolvedCloseLabel"
                 data-testid="form-modal-close"
                 @click="onClose"
@@ -115,3 +115,29 @@ watch(
   },
 )
 </script>
+
+<style scoped>
+.seim-form-modal__header {
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.seim-form-modal__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-right: 0.25rem;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.seim-form-modal__close {
+  flex: 0 0 auto;
+  box-sizing: content-box;
+  width: 1em;
+  height: 1em;
+  /* Enlarge hit area to at least 44×44px without growing the visible X. */
+  padding: calc((2.75rem - 1em) / 2);
+  margin: calc((2.75rem - 1em) / -2);
+  background-size: 0.75em;
+}
+</style>

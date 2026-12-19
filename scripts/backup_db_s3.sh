@@ -13,18 +13,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
 
-# Load env if present (secrets stay on host; do not commit .env.lean / .env.prod)
+# Load env if present (secrets stay on host; do not commit .env.lean / .env.prod).
+# Uses BOM/CRLF-safe KEY=VALUE parsing (Windows Git Bash friendly).
+# shellcheck source=load_env_file.sh
+source "${SCRIPT_DIR}/load_env_file.sh"
 if [[ -f "${REPO_ROOT}/.env.lean" ]]; then
-  # shellcheck disable=SC1091
-  set -a
-  # shellcheck source=/dev/null
-  source "${REPO_ROOT}/.env.lean"
-  set +a
+  source_env_file "${REPO_ROOT}/.env.lean"
 elif [[ -f "${REPO_ROOT}/.env.prod" ]]; then
-  set -a
-  # shellcheck source=/dev/null
-  source "${REPO_ROOT}/.env.prod"
-  set +a
+  source_env_file "${REPO_ROOT}/.env.prod"
 fi
 
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.lean.yml}"

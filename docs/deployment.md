@@ -208,6 +208,27 @@ For **Ultra-Lean** and **Minimum** (Postgres in Docker), use `scripts/backup_db_
 2. Upload to `s3://<AWS_BACKUP_BUCKET>/db_backups/`
 3. Delete objects older than **30 days** (override with `BACKUP_RETENTION_DAYS`)
 
+### Encrypted offsite backups (recommended)
+
+Use `scripts/backup_db_encrypted_offsite.sh` for **age**-encrypted ciphertext (OpenSSL-free authenticated encryption) before upload:
+
+1. `pg_dump --format=custom` + `pg_restore --list` sanity check
+2. `age -r "$AGE_RECIPIENT"` → `*.dump.age`
+3. Optional upload to `BACKUP_OFFSITE_URI` (`s3://…/db_backups_encrypted`)
+
+Host `.env` placeholders (never commit keys):
+
+```bash
+AGE_RECIPIENT=age1yourPublicKeyHere
+# AGE_IDENTITY_FILE=/path/on/host/to/age-identity.txt   # restore/verify only
+BACKUP_OFFSITE_URI=s3://your-seim-backup-bucket/db_backups_encrypted
+BACKUP_LOCAL_DIR=backups/encrypted
+POSTGRES_CONTAINER=seim-db-prod   # or seim-db-local-prod / seim-postgres-lean
+POSTGRES_DB=seim
+```
+
+Non-destructive restore drill: `scripts/test_backup_restore_verify.sh path/to/file.dump.age` (optional `VERIFY_TEMP_DB=1` creates/drops a throwaway database).
+
 ### One-time setup on the EC2 host
 
 ```bash
@@ -255,7 +276,7 @@ SKIP_RETENTION=1 /opt/seim/scripts/backup_db_s3.sh
 
 ```bash
 aws s3 cp s3://your-seim-backup-bucket/db_backups/seim_YYYYMMDDTHHMMSSZ.dump ./restore.dump
-docker exec -i seim-postgres-lean pg_restore --list - < restore.dump | head
+docker exec -i seim-postgres-lean pg_restore --list < restore.dump | head
 docker exec -i seim-postgres-lean pg_restore -U seimuser -d seim --clean --if-exists < restore.dump
 ```
 

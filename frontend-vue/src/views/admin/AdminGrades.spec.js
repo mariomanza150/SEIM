@@ -60,4 +60,24 @@ describe('AdminGrades', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="admin-grades-scales"]').text()).toContain('US GPA 4.0 Scale')
   })
+
+  it('stacks new-scale numeric inputs on narrow breakpoints', async () => {
+    const i18n = createI18n({ legacy: false, locale: 'en', messages: { en } })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', name: 'Dashboard', component: { template: '<div />' } },
+        { path: '/help', name: 'HelpCenter', component: { template: '<div />' } },
+        { path: '/admin/grades', name: 'AdminGrades', component: AdminGrades },
+      ],
+    })
+    await router.push({ name: 'AdminGrades' })
+    const wrapper = mount(AdminGrades, { global: { plugins: [i18n, router] } })
+    await flushPromises()
+
+    const numeric = wrapper.get('[data-testid="admin-grades-new-scale-numeric"]')
+    const cols = numeric.findAll('.col-12.col-md-4')
+    expect(cols).toHaveLength(3)
+    expect(numeric.findAll('input[type="number"]')).toHaveLength(3)
+  })
 })

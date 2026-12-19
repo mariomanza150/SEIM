@@ -14,7 +14,13 @@
         <button type="button" class="btn btn-outline-secondary" data-testid="dynforms-preview-toggle" @click="showPreview = !showPreview">
           {{ showPreview ? t('adminDynforms.hidePreview') : t('adminDynforms.showPreview') }}
         </button>
-        <button type="button" class="btn btn-primary" :disabled="saving" data-testid="dynforms-save" @click="save">
+        <button
+          type="button"
+          class="btn btn-primary d-none d-lg-inline-flex"
+          :disabled="saving"
+          data-testid="dynforms-save"
+          @click="save"
+        >
           {{ t('adminCommon.save') }}
         </button>
       </template>
@@ -79,12 +85,31 @@
                   <div class="fw-medium">{{ field.label }}</div>
                   <div class="small">{{ field.type }}{{ field.required ? ` · ${t('adminDynforms.required')}` : '' }}</div>
                 </div>
-                <div class="btn-group btn-group-sm">
-                  <button type="button" class="btn btn-outline-secondary" :disabled="index === 0" @click.stop="moveField(index, -1)">↑</button>
-                  <button type="button" class="btn btn-outline-secondary" :disabled="index === fields.length - 1" @click.stop="moveField(index, 1)">↓</button>
+                <div class="btn-group btn-group-sm dynforms-field-actions" role="group">
                   <button
                     type="button"
-                    class="btn btn-outline-danger"
+                    class="btn btn-outline-secondary seim-tap-target dynforms-field-action"
+                    :disabled="index === 0"
+                    :aria-label="t('adminDynforms.moveFieldUp')"
+                    data-testid="dynforms-move-up"
+                    @click.stop="moveField(index, -1)"
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-outline-secondary seim-tap-target dynforms-field-action"
+                    :disabled="index === fields.length - 1"
+                    :aria-label="t('adminDynforms.moveFieldDown')"
+                    data-testid="dynforms-move-down"
+                    @click.stop="moveField(index, 1)"
+                  >
+                    ↓
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-outline-danger seim-tap-target dynforms-field-action"
+                    :aria-label="t('adminDynforms.removeField')"
                     data-testid="dynforms-remove-field"
                     @click.stop="removeField(index)"
                   >
@@ -163,6 +188,19 @@
       </div>
     </div>
     </PageStateShell>
+
+    <div class="admin-dynform-editor__sticky-save d-lg-none" data-testid="dynforms-sticky-save">
+      <button
+        type="button"
+        class="btn btn-primary w-100 seim-tap-target"
+        :disabled="saving"
+        data-testid="dynforms-save-mobile"
+        @click="save"
+      >
+        <span v-if="saving" class="spinner-border spinner-border-sm me-1" aria-hidden="true" />
+        {{ t('adminCommon.save') }}
+      </button>
+    </div>
   </div>
 </template>
 
@@ -297,3 +335,37 @@ async function save() {
 
 onMounted(load)
 </script>
+
+<style scoped>
+.admin-dynform-editor {
+  padding-bottom: 0;
+}
+
+@media (max-width: 991.98px) {
+  .admin-dynform-editor {
+    /* Reserve space so the sticky save bar never covers canvas fields. */
+    padding-bottom: 5rem;
+  }
+}
+
+.dynforms-field-actions {
+  flex-wrap: nowrap;
+}
+
+.dynforms-field-action {
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+}
+
+.admin-dynform-editor__sticky-save {
+  position: fixed;
+  z-index: 1020;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom, 0px));
+  background: var(--seim-surface-bg, #fff);
+  border-top: 1px solid var(--seim-border-color, #dee2e6);
+  box-shadow: 0 -0.25rem 0.75rem rgba(0, 0, 0, 0.06);
+}
+</style>

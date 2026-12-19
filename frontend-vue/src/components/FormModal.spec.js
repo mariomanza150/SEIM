@@ -58,4 +58,22 @@ describe('FormModal', () => {
     })
     expect(document.querySelector('[data-testid="form-modal"]')).toBeNull()
   })
+
+  it('gives the close control a 44px hit-area class and closes on click', async () => {
+    wrapper = mount(FormModal, {
+      props: {
+        open: true,
+        title: 'A fairly long modal heading for mobile layout checks',
+      },
+      global: { plugins: [i18n] },
+      attachTo: document.body,
+    })
+    const close = document.querySelector('[data-testid="form-modal-close"]')
+    expect(close).toBeTruthy()
+    expect(close.classList.contains('seim-form-modal__close')).toBe(true)
+    expect(close.getAttribute('aria-label')).toBeTruthy()
+    close.click()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('close')).toBeTruthy()
+  })
 })
