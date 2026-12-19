@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import logging
 from io import StringIO
 from unittest.mock import MagicMock, patch
 
@@ -343,19 +342,30 @@ def test_ms_graph_device_code_requires_client_id(monkeypatch):
         call_command("ms_graph_device_code")
 
 
-def _enable_ms_graph_logger():
-    """Re-enable after dictConfig(disable_existing_loggers=True) in other tests."""
-    graph_logger = logging.getLogger("core.email.ms_graph")
-    graph_logger.disabled = False
-    graph_logger.setLevel(logging.WARNING)
-    return graph_logger
+def _restore_test_logging() -> None:
+    """Re-apply test LOGGING so earlier dictConfig cannot leave loggers disabled."""
+    import logging.config
+
+    from django.conf import settings
+
+    logging.config.dictConfig(settings.LOGGING)
+
+
+def _assert_terminal_poll_logged_warning(mock_logger, error_code: str) -> None:
+    mock_logger.warning.assert_called_once()
+    warning_msg = mock_logger.warning.call_args[0][0]
+    warning_args = mock_logger.warning.call_args[0][1:]
+    assert "Device code poll failed" in warning_msg
+    assert error_code in warning_args
+    mock_logger.error.assert_not_called()
 
 
 @override_settings(**GRAPH_SETTINGS)
+@patch("core.email.ms_graph.logger")
 @patch("core.email.ms_graph.time.sleep", return_value=None)
 @patch("core.email.ms_graph.requests.post")
 def test_poll_device_code_authorization_declined_logs_warning(
-    mock_post, _sleep, caplog
+    mock_post, _sleep, mock_logger
 ):
     """User decline is a terminal flow state — warning, not error."""
     resp = MagicMock()
@@ -366,27 +376,19 @@ def test_poll_device_code_authorization_declined_logs_warning(
     }
     mock_post.return_value = resp
 
-    _enable_ms_graph_logger()
-    with caplog.at_level("WARNING", logger="core.email.ms_graph"):
-        with pytest.raises(MicrosoftGraphAuthError, match="authorization_declined"):
-            poll_device_code("device-xyz", interval=1, expires_in=60)
+    _restore_test_logging()
+    with pytest.raises(MicrosoftGraphAuthError, match="authorization_declined"):
+        poll_device_code("device-xyz", interval=1, expires_in=60)
 
     assert mock_post.call_count == 1
-    assert any(
-        "authorization_declined" in record.getMessage()
-        and record.levelname == "WARNING"
-        for record in caplog.records
-    )
-    assert not any(
-        "Device code poll failed" in record.getMessage() and record.levelname == "ERROR"
-        for record in caplog.records
-    )
+    _assert_terminal_poll_logged_warning(mock_logger, "authorization_declined")
 
 
 @override_settings(**GRAPH_SETTINGS)
+@patch("core.email.ms_graph.logger")
 @patch("core.email.ms_graph.time.sleep", return_value=None)
 @patch("core.email.ms_graph.requests.post")
-def test_poll_device_code_expired_token_logs_warning(mock_post, _sleep, caplog):
+def test_poll_device_code_expired_token_logs_warning(mock_post, _sleep, mock_logger):
     """Expired device code is a terminal flow state — warning, not error."""
     resp = MagicMock()
     resp.status_code = 400
@@ -396,17 +398,9 @@ def test_poll_device_code_expired_token_logs_warning(mock_post, _sleep, caplog):
     }
     mock_post.return_value = resp
 
-    _enable_ms_graph_logger()
-    with caplog.at_level("WARNING", logger="core.email.ms_graph"):
-        with pytest.raises(MicrosoftGraphAuthError, match="expired_token"):
-            poll_device_code("device-xyz", interval=1, expires_in=60)
+    _restore_test_logging()
+    with pytest.raises(MicrosoftGraphAuthError, match="expired_token"):
+        poll_device_code("device-xyz", interval=1, expires_in=60)
 
     assert mock_post.call_count == 1
-    assert any(
-        "expired_token" in record.getMessage() and record.levelname == "WARNING"
-        for record in caplog.records
-    )
-    assert not any(
-        "Device code poll failed" in record.getMessage() and record.levelname == "ERROR"
-        for record in caplog.records
-    )
+    _assert_terminal_poll_logged_warning(mock_logger, "expired_token")
