@@ -8,10 +8,13 @@
 
 export const CHUNK_RELOAD_STORAGE_KEY = 'seim:chunk-reload'
 
-/** True for "Failed to fetch dynamically imported module" style chunk-load failures. */
+/**
+ * True for stale/failed lazy-chunk loads, including Vue Router's
+ * `Couldn't resolve component "default"` when a chunk resolves without a default export.
+ */
 export function isChunkLoadError(error) {
   const msg = String(error?.message || error || '')
-  return /dynamically imported module|Importing a module script failed|error loading dynamically imported|Loading chunk [\w-]+ failed|ChunkLoadError/i.test(
+  return /dynamically imported module|Importing a module script failed|error loading dynamically imported|Loading chunk [\w-]+ failed|ChunkLoadError|Couldn't resolve component ["']default["']/i.test(
     msg,
   )
 }

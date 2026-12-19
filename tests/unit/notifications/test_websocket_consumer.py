@@ -46,6 +46,33 @@ class TestNotificationConsumer:
         connected, _ = await communicator.connect()
         assert not connected
 
+    async def test_connect_unauthenticated_closes_with_4401(self):
+        """Unauthenticated connect must use close code 4401 (SPA refresh)."""
+        from notifications.jwt_middleware import WS_CLOSE_UNAUTHORIZED
+
+        consumer = NotificationConsumer()
+        consumer.scope = {"type": "websocket", "user": AnonymousUser()}
+        consumer.close = AsyncMock()
+
+        await consumer.connect()
+
+        consumer.close.assert_awaited_once_with(code=WS_CLOSE_UNAUTHORIZED)
+
+    async def test_connect_accepts_negotiated_subprotocol(self, user_student):
+        communicator = WebsocketCommunicator(
+            NotificationConsumer.as_asgi(),
+            "/ws/notifications/",
+            subprotocols=["seim.jwt"],
+        )
+        communicator.scope["user"] = user_student
+        communicator.scope["seim_ws_subprotocol"] = "seim.jwt"
+
+        connected, negotiated = await communicator.connect()
+        assert connected
+        assert negotiated == "seim.jwt"
+        await communicator.receive_json_from()
+        await communicator.disconnect()
+
     async def test_receive_mark_read_message(self, user_student, notification):
         """Test marking notification as read via WebSocket."""
         communicator = WebsocketCommunicator(
