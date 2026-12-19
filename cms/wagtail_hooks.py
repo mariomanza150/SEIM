@@ -81,8 +81,15 @@ def global_admin_js():
 
 # Restrict Wagtail admin access based on roles
 @hooks.register("construct_wagtail_userbar")
-def hide_userbar_for_non_editors(request, items):
-    """Hide Wagtail userbar for users without edit permissions."""
+def hide_userbar_for_non_editors(request, items, page=None):
+    """Hide Wagtail userbar for users without edit permissions.
+
+    Wagtail 8+ passes ``page`` as a third argument to
+    ``construct_wagtail_userbar``; accepting it (default ``None``) keeps this
+    hook compatible with that signature.
+    """
+    _ = page  # Wagtail 8+ hook signature; unused for this visibility check
+
     if not request.user.is_authenticated:
         items.clear()
         return
