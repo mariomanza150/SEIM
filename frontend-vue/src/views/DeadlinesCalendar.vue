@@ -119,38 +119,47 @@
                   }}</label>
                 </div>
               </div>
-              <div v-if="savedPresets.length" class="small">
+              <div v-if="savedPresets.length" class="small calendar-presets">
                 <span class="text-muted me-2">{{ t('calendarPage.presetSavedPrefix') }}</span>
                 <span
                   v-for="p in savedPresets"
                   :key="p.id"
-                  class="d-inline-flex align-items-center gap-1 me-3 mb-1"
+                  class="calendar-preset-item d-inline-flex flex-wrap align-items-center gap-1 me-3 mb-1"
                 >
-                  <button type="button" class="btn btn-link btn-sm p-0" @click="applyPreset(p)">{{ p.name }}</button>
+                  <button
+                    type="button"
+                    class="btn btn-link btn-sm calendar-tap-action"
+                    data-testid="calendar-preset-apply"
+                    @click="applyPreset(p)"
+                  >
+                    {{ p.name }}
+                  </button>
                   <i
                     v-if="p.is_default"
-                    class="bi bi-star-fill text-warning"
+                    class="bi bi-star-fill text-warning calendar-preset-default-icon"
                     :title="t('calendarPage.presetDefaultTitle')"
                     :aria-label="t('calendarPage.presetDefaultAria')"
                   ></i>
                   <button
                     v-else
                     type="button"
-                    class="btn btn-link btn-sm p-0 text-secondary"
+                    class="btn btn-link btn-sm text-secondary calendar-tap-action"
                     :title="t('calendarPage.presetSetDefaultTitle')"
                     :aria-label="t('calendarPage.presetSetDefaultAria')"
+                    data-testid="calendar-preset-default"
                     @click="setDefaultPreset(p)"
                   >
-                    <i class="bi bi-star"></i>
+                    <i class="bi bi-star" aria-hidden="true"></i>
                   </button>
                   <button
                     type="button"
-                    class="btn btn-link btn-sm p-0 text-danger"
+                    class="btn btn-link btn-sm text-danger calendar-tap-action"
                     :title="t('calendarPage.presetRemoveTitle')"
                     :aria-label="t('calendarPage.presetRemoveAria')"
+                    data-testid="calendar-preset-delete"
                     @click="deletePreset(p)"
                   >
-                    <i class="bi bi-trash"></i>
+                    <i class="bi bi-trash" aria-hidden="true"></i>
                   </button>
                 </span>
               </div>
@@ -172,12 +181,13 @@
         <ul class="list-group list-group-flush">
           <li v-for="day in groupedDays" :key="day.key" class="list-group-item">
             <div class="fw-semibold mb-2">{{ day.label }}</div>
-            <ul class="mb-0 ps-3">
+            <ul class="mb-0 ps-3 calendar-event-list">
               <li v-for="ev in day.events" :key="ev.id" class="mb-2">
                 <button
                   type="button"
-                  class="btn btn-link btn-sm p-0 text-start text-decoration-none"
-                  :style="{ borderLeft: `3px solid ${ev.borderColor || '#6c757d'}`, paddingLeft: '0.5rem' }"
+                  class="btn btn-link btn-sm text-start text-decoration-none calendar-tap-action calendar-event-action"
+                  :style="{ borderLeft: `3px solid ${ev.borderColor || '#6c757d'}` }"
+                  data-testid="calendar-event-open"
                   @click="openEvent(ev)"
                 >
                   {{ displayEventTitle(ev) }}
@@ -385,5 +395,42 @@ onMounted(async () => {
 <style scoped>
 .deadlines-calendar-page {
   background-color: var(--seim-app-bg, #f8f9fa);
+}
+
+.calendar-tap-action {
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.5rem 0.65rem;
+  box-sizing: border-box;
+}
+
+.calendar-preset-item .calendar-tap-action {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+  text-align: start;
+  justify-content: flex-start;
+}
+
+.calendar-preset-default-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+}
+
+.calendar-event-action {
+  width: 100%;
+  max-width: 100%;
+  justify-content: flex-start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  padding-left: 0.65rem;
 }
 </style>
