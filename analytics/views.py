@@ -1,3 +1,5 @@
+import hashlib
+
 from django.contrib.auth.decorators import login_required
 from django.db.models import Count
 from django.http import HttpResponse
@@ -11,7 +13,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from accounts.models import User
-from core.cache import cache_api_response
+from core.cache import CacheManager, cache_api_response
 from core.permissions import IsCoordinatorOrAdmin
 from documents.models import Document
 from exchange.models import Application, Program
@@ -322,16 +324,51 @@ class MetricViewSet(viewsets.ModelViewSet):
         return Response(metrics)
 
 
+def _dashboard_config_user_path_cache_key(prefix, *args, **kwargs):
+    """Per-user cache key so Redis cannot serve another staff user's layout."""
+    request = args[1]
+    user_key = str(request.user.pk) if request.user.is_authenticated else "anon"
+    digest = hashlib.sha256(request.get_full_path().encode()).hexdigest()[:32]
+    return CacheManager.get_cache_key("api_response", f"{prefix}:{user_key}:{digest}")
+
+
+def _dashboard_config_list_cache_key(*args, **kwargs):
+    return _dashboard_config_user_path_cache_key(
+        "DashboardConfigViewSet.list", *args, **kwargs
+    )
+
+
+def _dashboard_config_retrieve_cache_key(*args, **kwargs):
+    request = args[1]
+    user_key = str(request.user.pk) if request.user.is_authenticated else "anon"
+    pk = kwargs.get("pk", "")
+    return CacheManager.get_cache_key(
+        "api_response", f"DashboardConfigViewSet.retrieve:{user_key}:{pk}"
+    )
+
+
 class DashboardConfigViewSet(viewsets.ModelViewSet):
     queryset = DashboardConfig.objects.all()
     serializer_class = DashboardConfigSerializer
     permission_classes = [IsAuthenticated, IsCoordinatorOrAdmin]
 
-    @cache_api_response(timeout=600)
+    def get_queryset(self):
+        # Layout JSON is per-user; never expose another coordinator/admin's config.
+        return DashboardConfig.objects.filter(user=self.request.user).order_by(
+            "-updated_at"
+        )
+
+    def perform_create(self, serializer):
+        serializer.save(user=self.request.user)
+
+    def perform_update(self, serializer):
+        serializer.save(user=self.request.user)
+
+    @cache_api_response(timeout=600, key_func=_dashboard_config_list_cache_key)
     def list(self, request, *args, **kwargs):
         return super().list(request, *args, **kwargs)
 
-    @cache_api_response(timeout=600)
+    @cache_api_response(timeout=600, key_func=_dashboard_config_retrieve_cache_key)
     def retrieve(self, request, *args, **kwargs):
         return super().retrieve(request, *args, **kwargs)
 

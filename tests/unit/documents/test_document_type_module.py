@@ -176,6 +176,10 @@ class DocumentTypeAdminApiTests(TestCase):
         )
         response = self.client.get(url, {"application": str(self.application.id)})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn(
+            "wordprocessingml.document",
+            response.get("Content-Type", ""),
+        )
         text = _document_text(_response_bytes(response))
         self.assertIn("Ana", text)
         self.assertIn("Lopez", text)

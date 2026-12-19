@@ -1,7 +1,7 @@
 # Tester toolkit guide
 
 The tester toolkit helps a small group of human testers exercise SEIM on the **test**
-environment (`seim.incognitoslw.com`, win-a8) and report problems with screenshots,
+environment (the deployed test host) and report problems with screenshots,
 recordings and diagnostics. It is invisible everywhere else.
 
 ## When the toolkit is on
@@ -61,8 +61,8 @@ Otherwise every `/api/qa/*` endpoint returns 404 and the SPA shows nothing. Syst
 - `manage.py seed_test_accounts` creates/updates one demo account per role, marks them
   `is_demo_account`, strips superuser, and sets every demo password to
   `TESTER_DEMO_PASSWORD`. `--tester EMAIL` marks a real user as tester.
-- The password lives **only** in the server env file (win-a8:
-  `C:\Users\mario\Documents\MARIO\SEIM\.env.local-prod`). It is never shown in the UI,
+- The password lives **only** in the server env file (local-prod host:
+  `C:\path\to\SEIM\.env.local-prod`). It is never shown in the UI,
   logged, or committed. Rotate it by changing the env value, restarting the stack and
   re-running `seed_test_accounts`.
 - Demo accounts cannot change their password or delete themselves, and neither can a
@@ -71,7 +71,7 @@ Otherwise every `/api/qa/*` endpoint returns 404 and the SPA shows nothing. Syst
   `DEPLOY_TIER=production` they refuse to run at all. Local/CI development keeps the
   legacy passwords from `exchange/demo_seed.py`.
 
-## Server configuration (win-a8)
+## Server configuration (test host)
 
 ```
 TESTER_TOOLS_ENABLED=true

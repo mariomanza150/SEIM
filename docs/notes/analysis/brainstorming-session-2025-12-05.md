@@ -11,7 +11,7 @@ context_file: ''
 
 # Brainstorming Session Results
 
-**Facilitator:** Mario
+**Facilitator:** Owner
 **Date:** 2025-12-05
 
 ## Session Overview

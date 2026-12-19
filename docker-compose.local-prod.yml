@@ -93,6 +93,9 @@ services:
       - CELERY_RESULT_BACKEND=redis://:${REDIS_PASSWORD:-redis123}@redis:6379/0
       - SECURE_SSL_REDIRECT=False
 
+  # Static: CompressedManifestStaticFilesStorage (hashed filenames in production settings).
+  # Do NOT mount a shared volume over STATIC_ROOT — each web replica collectstatics into its own
+  # container image FS so blue-green old+new backends do not serve mismatched asset hashes via Caddy.
   web:
     image: ${LOCAL_REGISTRY:-127.0.0.1:5000}/seim-app:${SEIM_IMAGE_TAG:-local}
     build:
@@ -108,18 +111,15 @@ services:
         VITE_SENTRY_TRACES_SAMPLE_RATE: ${VITE_SENTRY_TRACES_SAMPLE_RATE:-0.05}
         VITE_SENTRY_LOGS_LEVEL: ${VITE_SENTRY_LOGS_LEVEL:-warn}
         GIT_COMMIT: ${GIT_COMMIT:-}
-    container_name: seim-web-local-prod
+    # No container_name / host ports: Caddy publishes 8020/8021 and blue-green scale needs unique names.
     env_file:
       - .env.local-prod
     restart: unless-stopped
     logging: *default-logging
-    # See scripts/local-prod-web-entry.sh — waits for Postgres TCP, then gunicorn.
-    # Migrations: ``migrate`` service. Statics: baked in Dockerfile.prod (do not mount over staticfiles).
+    # See scripts/local-prod-web-entry.sh — waits for Postgres TCP, collectstatic, then gunicorn.
+    # Migrations: ``migrate`` service. collectstatic runs on every start before gunicorn
+    # (WhiteNoise indexes STATIC_ROOT at worker start; do not mount a volume over staticfiles).
     command: ["bash", "/app/scripts/local-prod-web-entry.sh"]
-    # Published ports avoid clashing with dev compose (``web`` uses host 8001). Use 8020/8021 for local-prod.
-    ports:
-      - "8020:8000"
-      - "8021:8000"
     volumes:
       - media_prod_volume:/app/media
       - logs_prod_volume:/app/logs
@@ -193,7 +193,7 @@ services:
         VITE_SENTRY_TRACES_SAMPLE_RATE: ${VITE_SENTRY_TRACES_SAMPLE_RATE:-0.05}
         VITE_SENTRY_LOGS_LEVEL: ${VITE_SENTRY_LOGS_LEVEL:-warn}
         GIT_COMMIT: ${GIT_COMMIT:-}
-    container_name: seim-celery-local-prod
+    # No container_name: scaled during blue-green rollout (see deploy-local-prod.ps1).
     env_file:
       - .env.local-prod
     restart: unless-stopped
@@ -309,6 +309,29 @@ services:
       - PUBLIC_BASE_URL=${TOEFL_PUBLIC_BASE_URL:-http://localhost:5020}
       - APPLICATION_ROOT=${TOEFL_APPLICATION_ROOT:-}
 
+  # Publishes host ports and proxies to Compose DNS name ``web`` (supports scale > 1).
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    ports:
+      - "${CADDY_HTTP_PORT:-8020}:8000"
+      - "${CADDY_ALT_PORT:-8021}:8000"
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      - seim-prod-network
+    depends_on:
+      web:
+        condition: service_healthy
+    mem_limit: ${CADDY_MEM_LIMIT:-128m}
+    # BusyBox wget is at /usr/bin/wget in caddy:2.8-alpine (unlike distroless cloudflared, which has no shell wget).
+    healthcheck:
+      test: ["CMD", "/usr/bin/wget", "-q", "--spider", "http://127.0.0.1:8000/health/live/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
   # Managed Cloudflare Tunnel (Zero Trust token). Dashboard public hostname -> http://web:8000 (cloudflared runs on seim-prod-network, not in web's netns)
   #   docker compose -p seim-localprod -f docker-compose.local-prod.yml --profile cloudflare --env-file .env.local-prod up -d
   cloudflared:
@@ -358,7 +381,7 @@ volumes:
     driver: local
   redis_prod_data:
     driver: local
-  # staticfiles are baked into Dockerfile.prod; do not mount a volume over /app/staticfiles.
+  # staticfiles are filled by entrypoint collectstatic; do not mount a volume over /app/staticfiles.
   media_prod_volume:
     driver: local
   logs_prod_volume:

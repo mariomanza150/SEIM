@@ -203,6 +203,8 @@ DEFAULT_FROM_EMAIL=you@hotmail.com
 
 Rotated refresh tokens are stored in Django cache (Redis via django-redis in prod). Do not log tokens. After changing prod env, recreate `web` / `celery` / `celery-beat` (keep the Redis volume so the cached refresh token survives).
 
+If token refresh returns a non-recoverable 4xx (for example `invalid_grant`), SEIM sets a reconnect-required flag in cache, stops further refresh/send attempts, marks `/health/` check `ms_graph` as error (overall `degraded`), and shows a staff ops notice. Re-run `python manage.py ms_graph_device_code` (or update `MS_GRAPH_REFRESH_TOKEN` and recreate services) to clear the flag. Transient 5xx / network / `429` failures do not set the flag.
+
 ### **☁️ AWS Configuration**
 
 | Variable | Required | Default | Description |
@@ -697,7 +699,7 @@ Do not put `CODECOV_TOKEN` in `.env` or `env.example`.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `TESTER_TOOLS_ENABLED` | `false` | Master switch for the tester toolkit (Report issue widget, demo role switcher, impersonation, outbox). |
-| `DEPLOY_TIER` | `development` (`production` under `seim.settings.production`) | Tools only run when this is `development` or `test`. The win-a8 test stack sets `test`. System check `qa.E001` refuses to start when tools are on with any other tier. |
+| `DEPLOY_TIER` | `development` (`production` under `seim.settings.production`) | Tools only run when this is `development` or `test`. The local-prod test stack sets `test`. System check `qa.E001` refuses to start when tools are on with any other tier. |
 | `TESTER_DEMO_PASSWORD` | (unset) | Shared password for accounts created by `manage.py seed_test_accounts`. Lives only in the server env file; never shown in the UI or committed. |
 | `QA_MAX_ATTACHMENTS` | `5` | Files per QA report. |
 | `QA_MAX_IMAGE_MB` / `QA_MAX_VIDEO_MB` | `10` / `25` | Size limits for screenshots/logs and screen recordings. |

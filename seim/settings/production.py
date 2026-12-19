@@ -90,6 +90,10 @@ DEBUG = False
 # (test stacks set DEPLOY_TIER=test explicitly).
 DEPLOY_TIER = env("DEPLOY_TIER", default="production").strip().lower()
 
+# Prefer Sec-WebSocket-Protocol JWT; query-string tokens end up in logs/history.
+# Opt in explicitly if a legacy client still needs ?token=.
+WEBSOCKET_ALLOW_QUERY_JWT = env.bool("WEBSOCKET_ALLOW_QUERY_JWT", default=False)
+
 # Virus scanner: no silent mock default on production-like tiers.
 VIRUS_SCANNER_TYPE = resolve_virus_scanner_type(deploy_tier=DEPLOY_TIER)
 VIRUS_SCAN_FAIL_SECURE = env.bool("VIRUS_SCAN_FAIL_SECURE", default=True)
@@ -134,6 +138,15 @@ DATABASES["default"]["CONN_MAX_AGE"] = env.int("CONN_MAX_AGE", default=60)
 DATABASES["default"]["CONN_HEALTH_CHECKS"] = env.bool(
     "CONN_HEALTH_CHECKS", default=True
 )
+# libpq TCP keepalives so idle pooled connections are less likely to be dropped
+# silently by middleboxes / Postgres before Django reuses them.
+_db_options = DATABASES["default"].setdefault("OPTIONS", {})
+_db_options.setdefault("keepalives", 1)
+_db_options.setdefault("keepalives_idle", env.int("DB_KEEPALIVES_IDLE", default=30))
+_db_options.setdefault(
+    "keepalives_interval", env.int("DB_KEEPALIVES_INTERVAL", default=10)
+)
+_db_options.setdefault("keepalives_count", env.int("DB_KEEPALIVES_COUNT", default=5))
 
 # Redis/Celery config
 REDIS_URL = _docker_compose_redis_host_to_localhost(env("REDIS_URL"))
