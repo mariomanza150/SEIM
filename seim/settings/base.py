@@ -286,6 +286,7 @@ LOGOUT_REDIRECT_URL = "/seim/login/"
 # REST Framework Configuration
 REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "EXCEPTION_HANDLER": "core.exceptions.seim_exception_handler",
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "rest_framework_simplejwt.authentication.JWTAuthentication",
         "rest_framework.authentication.SessionAuthentication",
@@ -336,6 +337,9 @@ SIMPLE_JWT = {
     "USER_ID_CLAIM": "user_id",
     "AUTH_TOKEN_CLASSES": ("rest_framework_simplejwt.tokens.AccessToken",),
     "TOKEN_TYPE_CLAIM": "token_type",
+    # Token-family reuse detection (see accounts.token_family).
+    "TOKEN_OBTAIN_SERIALIZER": "accounts.jwt_views.CustomTokenObtainPairSerializer",
+    "TOKEN_REFRESH_SERIALIZER": "accounts.token_family.FamilyTokenRefreshSerializer",
 }
 
 # DRF Spectacular Settings for API Documentation
