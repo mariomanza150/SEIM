@@ -40,7 +40,9 @@ def _write_windows_env(path: Path) -> None:
     path.write_bytes(b"\xef\xbb\xbf" + body.encode("utf-8"))
 
 
-def _run_bash(script: str, *, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+def _run_bash(
+    script: str, *, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     merged = {**os.environ, **(env or {})}
     # Keep test output free of caller secrets; do not inherit AGE_* noise into asserts.
     return subprocess.run(
@@ -172,7 +174,9 @@ def test_load_repo_env_prefers_local_prod(tmp_path: Path):
     repo.mkdir()
     local_prod = repo / ".env.local-prod"
     lean = repo / ".env.lean"
-    local_prod.write_text(f"AGE_RECIPIENT={FAKE_AGE_RECIPIENT}\nPOSTGRES_DB=from-local-prod\n")
+    local_prod.write_text(
+        f"AGE_RECIPIENT={FAKE_AGE_RECIPIENT}\nPOSTGRES_DB=from-local-prod\n"
+    )
     lean.write_text("AGE_RECIPIENT=should-not-win\nPOSTGRES_DB=from-lean\n")
 
     script = textwrap.dedent(
@@ -205,9 +209,10 @@ def test_backup_scripts_use_shared_loader():
         for needle in (
             'source "${REPO_ROOT}/.env',
             'source "${f}"',
-            "source \"${f}\"",
         ):
-            assert needle not in text, f"{path.name} still raw-sources env via {needle!r}"
+            assert needle not in text, (
+                f"{path.name} still raw-sources env via {needle!r}"
+            )
 
 
 @pytest.mark.parametrize(
