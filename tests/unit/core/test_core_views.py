@@ -19,17 +19,97 @@ User = get_user_model()
 class TestBrandingApi(SimpleTestCase):
     """Public branding endpoint for SPA shell."""
 
-    def test_branding_api_returns_institution_fields(self):
+    _SENSITIVE_KEYS = (
+        "email",
+        "phone",
+        "address",
+        "website",
+        "location",
+        "department",
+        "social_facebook",
+        "social_twitter",
+        "social_instagram",
+    )
+
+    @override_settings(
+        INSTITUTION_NAME="SEIM",
+        INSTITUTION_SHORT_NAME="SEIM",
+        INSTITUTION_TAGLINE="Student Exchange",
+        INSTITUTION_NAV_BRAND="SEIM",
+        INSTITUTION_LOGO_URL="",
+        INSTITUTION_THEME_CSS="example/theme.css",
+        INSTITUTION_THEME={
+            "primary": "#2E5790",
+            "primary_light": "#3251AC",
+            "primary_dark": "#1E3A5F",
+            "accent": "#BF9B4C",
+            "accent_light": "#EDB621",
+            "accent_dark": "#A6863D",
+            "navy": "#1E3A5F",
+            "orange": "#E67E22",
+            "text": "#2C3E50",
+        },
+    )
+    def test_branding_api_returns_configured_institution_fields(self):
         response = self.client.get("/api/branding/")
         self.assertEqual(response.status_code, 200)
         data = response.json()
-        self.assertIn("logo_url", data)
-        self.assertIn("nav_brand", data)
-        self.assertIn("short_name", data)
-        self.assertIn("name", data)
-        self.assertIn("theme_css", data)
-        self.assertIn("theme", data)
-        self.assertIn("primary", data["theme"])
+        self.assertEqual(data["name"], "SEIM")
+        self.assertEqual(data["short_name"], "SEIM")
+        self.assertEqual(data["tagline"], "Student Exchange")
+        self.assertEqual(data["nav_brand"], "SEIM")
+        self.assertEqual(data["logo_url"], "")
+        self.assertEqual(data["theme_css"], "example/theme.css")
+        self.assertEqual(data["theme"]["primary"], "#2E5790")
+        self.assertEqual(data["theme"]["accent"], "#BF9B4C")
+        for key in (
+            "name",
+            "short_name",
+            "tagline",
+            "nav_brand",
+            "logo_url",
+            "theme_css",
+            "theme",
+        ):
+            self.assertIn(key, data)
+        for key in self._SENSITIVE_KEYS:
+            self.assertNotIn(key, data)
+
+    @override_settings(
+        INSTITUTION_NAME="Example University",
+        INSTITUTION_SHORT_NAME="EXU",
+        INSTITUTION_TAGLINE="Student Mobility",
+        INSTITUTION_NAV_BRAND="EXU Mobility",
+        INSTITUTION_LOGO_URL="/static/exampleu/logos/institution-logo.png",
+        INSTITUTION_THEME_CSS="exampleu/theme.css",
+        INSTITUTION_THEME={
+            "primary": "#111111",
+            "primary_light": "#222222",
+            "primary_dark": "#000000",
+            "accent": "#ABCDEF",
+            "accent_light": "#BCDEF0",
+            "accent_dark": "#9ABCDE",
+            "navy": "#012345",
+            "orange": "#FEDCBA",
+            "text": "#333333",
+        },
+    )
+    def test_branding_api_respects_settings_override(self):
+        response = self.client.get("/api/branding/")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["name"], "Example University")
+        self.assertEqual(data["short_name"], "EXU")
+        self.assertEqual(data["tagline"], "Student Mobility")
+        self.assertEqual(data["nav_brand"], "EXU Mobility")
+        self.assertEqual(
+            data["logo_url"], "/static/exampleu/logos/institution-logo.png"
+        )
+        self.assertEqual(data["theme_css"], "exampleu/theme.css")
+        self.assertEqual(data["theme"]["primary"], "#111111")
+        self.assertEqual(data["theme"]["accent"], "#ABCDEF")
+        for key in self._SENSITIVE_KEYS:
+            self.assertNotIn(key, data)
 
 
 class TestHealthLiveView(SimpleTestCase):
@@ -61,7 +141,7 @@ class TestHealthCheckView(TestCase):
         self.assertEqual(data["status"], "ok")
         self.assertIn("version", data)
         self.assertIn("environment", data)
-        self.assertEqual(set(data["checks"]), {"db", "cache", "redis"})
+        self.assertEqual(set(data["checks"]), {"db", "cache", "redis", "ms_graph"})
         self.assertIn(b'"status":"ok"', response.content)
 
     def test_health_check_database_healthy(self):
@@ -150,6 +230,87 @@ class TestHealthCheckView(TestCase):
         response = self.client.get("/health/", HTTP_X_REQUEST_ID="req-42")
 
         self.assertEqual(response["X-Request-ID"], "req-42")
+
+    def test_health_check_ms_graph_skipped_by_default(self):
+        response = self.client.get("/health/")
+        data = response.json()
+        self.assertEqual(data["checks"]["ms_graph"], {"status": "skipped"})
+
+    @override_settings(
+        EMAIL_BACKEND="core.email.backends.MicrosoftGraphEmailBackend",
+        CACHES={
+            "default": {
+                "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+                "LOCATION": "health-ms-graph",
+            }
+        },
+    )
+    def test_health_check_ms_graph_degraded_when_reconnect_required(self):
+        from django.core.cache import cache
+
+        from core.email.ms_graph import RECONNECT_MESSAGE, mark_reconnect_required
+
+        cache.clear()
+        mark_reconnect_required(error_code="invalid_grant", http_status=400)
+        response = self.client.get("/health/")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["status"], "degraded")
+        self.assertEqual(data["checks"]["ms_graph"]["status"], "error")
+        self.assertEqual(data["checks"]["ms_graph"]["detail"], RECONNECT_MESSAGE)
+        cache.clear()
+
+
+@pytest.mark.django_db
+class TestOpsNoticesAPIView(TestCase):
+    """Staff ops notices for Graph reconnect."""
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+
+        from accounts.models import Role
+
+        self.client = APIClient()
+        self.admin_role = Role.objects.get_or_create(name="admin")[0]
+        self.admin = User.objects.create_user(
+            username="opsadmin", email="opsadmin@example.com", password="testpass123"
+        )
+        self.admin.roles.add(self.admin_role)
+        self.student = User.objects.create_user(
+            username="opsstudent",
+            email="opsstudent@example.com",
+            password="testpass123",
+        )
+
+    def test_student_forbidden(self):
+        self.client.force_authenticate(user=self.student)
+        response = self.client.get("/api/ops-notices/")
+        self.assertEqual(response.status_code, 403)
+
+    @override_settings(
+        EMAIL_BACKEND="core.email.backends.MicrosoftGraphEmailBackend",
+        CACHES={
+            "default": {
+                "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+                "LOCATION": "ops-notices-ms-graph",
+            }
+        },
+    )
+    def test_admin_sees_graph_reconnect_notice(self):
+        from django.core.cache import cache
+
+        from core.email.ms_graph import RECONNECT_MESSAGE, mark_reconnect_required
+
+        cache.clear()
+        mark_reconnect_required(error_code="invalid_grant", http_status=400)
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get("/api/ops-notices/")
+        self.assertEqual(response.status_code, 200)
+        notices = response.json()["notices"]
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(notices[0]["id"], "ms_graph_reconnect")
+        self.assertEqual(notices[0]["message"], RECONNECT_MESSAGE)
+        cache.clear()
 
 
 @pytest.mark.django_db

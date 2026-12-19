@@ -144,6 +144,33 @@ class TestJWTAuthMiddleware:
             _run_middleware(scope)
 
         assert "user" not in scope
+        assert scope.get("seim_ws_auth_failed") is True
+
+    def test_invalid_subprotocol_token_marks_auth_failed(self):
+        scope = {
+            "type": "websocket",
+            "query_string": b"",
+            "subprotocols": [WS_JWT_SUBPROTOCOL, "not-a-jwt"],
+        }
+
+        _run_middleware(scope)
+
+        assert "user" not in scope
+        assert scope.get("seim_ws_auth_failed") is True
+        assert scope.get("seim_ws_subprotocol") == WS_JWT_SUBPROTOCOL
+
+    def test_query_token_ignored_by_default_setting(self):
+        """WEBSOCKET_ALLOW_QUERY_JWT defaults off — query JWT must not authenticate."""
+        user = MagicMock()
+        scope = {"type": "websocket", "query_string": b"token=valid-jwt"}
+
+        with patch(
+            "notifications.jwt_middleware.get_user_from_token", return_value=user
+        ) as get_user:
+            _run_middleware(scope)
+
+        assert "user" not in scope
+        get_user.assert_not_called()
 
     def test_missing_token_leaves_scope_unchanged(self):
         scope = {"type": "websocket", "query_string": b"", "subprotocols": []}

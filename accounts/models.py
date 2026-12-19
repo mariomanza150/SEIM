@@ -824,3 +824,10 @@ class Permission(models.Model):
 
     def __str__(self):
         return self.name
+
+
+# Token-family models live in accounts.token_family (imported for app registry / migrations).
+from accounts.token_family import (  # noqa: E402, F401
+    RefreshTokenFamily,
+    RefreshTokenFamilyMember,
+)
