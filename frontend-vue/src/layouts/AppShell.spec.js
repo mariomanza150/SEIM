@@ -7,6 +7,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import AppShell from './AppShell.vue'
 import i18n, { setAppLocale } from '@/i18n'
+import { resetBrandingForTests } from '@/composables/useBranding'
 
 vi.mock('@/services/api', () => ({
   default: {
@@ -17,14 +18,18 @@ vi.mock('@/services/api', () => ({
       if (url === '/api/branding/') {
         return Promise.resolve({
           data: {
-            logo_url: '',
-            nav_brand: 'SEIM',
-            short_name: 'SEIM',
-            name: 'SEIM',
-            theme_css: 'brand/theme.css',
-            theme: {},
+            logo_url: '/static/exampleu/logos/institution-logo.png',
+            nav_brand: 'EXU Mobility',
+            short_name: 'EXU',
+            name: 'Example University',
+            tagline: 'Student Mobility',
+            theme_css: 'exampleu/theme.css',
+            theme: { primary: '#111111', accent: '#ABCDEF' },
           },
         })
+      }
+      if (url === '/api/ops-notices/') {
+        return Promise.resolve({ data: { notices: [] } })
       }
       return Promise.resolve({ data: { results: [], count: 0 } })
     }),
@@ -113,6 +118,7 @@ describe('AppShell navbar', () => {
     localStorage.clear()
     setAppLocale('en')
     vi.clearAllMocks()
+    resetBrandingForTests()
     authStoreMock.userName = 'Test User'
     authStoreMock.isAdmin = false
     authStoreMock.canUseStaffReviewQueue = false
@@ -124,6 +130,7 @@ describe('AppShell navbar', () => {
   afterEach(() => {
     setAppLocale('en')
     localStorage.clear()
+    resetBrandingForTests()
   })
 
   async function mountShell(startName = 'Dashboard') {
@@ -142,6 +149,16 @@ describe('AppShell navbar', () => {
     await flushPromises()
     return { wrapper, router }
   }
+
+  it('applies institution branding to the navbar label and logo', async () => {
+    const { wrapper } = await mountShell()
+    const brand = wrapper.get('.seim-navbar-brand')
+    expect(brand.text()).toContain('EXU Mobility')
+    const logo = brand.get('img.seim-navbar-brand__logo')
+    expect(logo.attributes('src')).toBe('/static/exampleu/logos/institution-logo.png')
+    expect(logo.attributes('alt')).toBe('EXU Mobility')
+    wrapper.unmount()
+  })
 
   it('always shows notifications and the user menu outside the collapse', async () => {
     const { wrapper } = await mountShell()
@@ -260,6 +277,53 @@ describe('AppShell navbar', () => {
     expect(helpLinks.length).toBeGreaterThan(0)
     expect(helpLinks[0].attributes('href')).toContain('/HelpCenter')
     wrapper.unmount()
+  })
+
+  it('shows staff ops notices when reconnect is required', async () => {
+    const api = (await import('@/services/api')).default
+    authStoreMock.canUseStaffReviewQueue = true
+    try {
+      api.get.mockImplementation((url) => {
+        if (url === '/api/ops-notices/') {
+          return Promise.resolve({
+            data: {
+              notices: [
+                {
+                  id: 'ms_graph_reconnect',
+                  severity: 'warning',
+                  message:
+                    'Microsoft Graph email reconnect required. Run: python manage.py ms_graph_device_code',
+                },
+              ],
+            },
+          })
+        }
+        if (url === '/api/features/') {
+          return Promise.resolve({ data: { scholarships_enabled: true } })
+        }
+        if (url === '/api/branding/') {
+          return Promise.resolve({
+            data: {
+              logo_url: '',
+              nav_brand: 'SEIM',
+              short_name: 'SEIM',
+              name: 'SEIM',
+              theme_css: 'brand/theme.css',
+              theme: {},
+            },
+          })
+        }
+        return Promise.resolve({ data: {} })
+      })
+
+      const { wrapper } = await mountShell()
+      const banner = wrapper.get('[data-testid="ops-notices-banner"]')
+      expect(banner.text()).toContain('Ops notice:')
+      expect(banner.text()).toContain('ms_graph_device_code')
+      wrapper.unmount()
+    } finally {
+      authStoreMock.canUseStaffReviewQueue = false
+    }
   })
 
   describe('sidebar collapse and route scroll', () => {

@@ -20,7 +20,16 @@ describe('isChunkLoadError', () => {
     expect(isChunkLoadError(new Error('Importing a module script failed.'))).toBe(true)
     expect(isChunkLoadError(new Error('Loading chunk AppShell failed'))).toBe(true)
     expect(isChunkLoadError(new Error('ChunkLoadError: Loading chunk 5 failed'))).toBe(true)
+    expect(
+      isChunkLoadError(new Error('Couldn\'t resolve component "default" at "/login"')),
+    ).toBe(true)
+    expect(
+      isChunkLoadError(new Error("Couldn't resolve component 'default' at \"/login\"")),
+    ).toBe(true)
     expect(isChunkLoadError(new Error('Network Error'))).toBe(false)
+    expect(isChunkLoadError(new Error('Couldn\'t resolve component "Login" at "/login"'))).toBe(
+      false,
+    )
     expect(isChunkLoadError(null)).toBe(false)
   })
 })
@@ -226,5 +235,23 @@ describe('installChunkLoadReloadHandlers', () => {
     })
     onErrorFn(new Error('Navigation cancelled'), { fullPath: '/seim/' })
     expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('reloads once for missing default component without looping', () => {
+    const router = makeRouter()
+    installChunkLoadReloadHandlers(router, {
+      getWindow: () => win,
+      storage,
+      reload,
+    })
+
+    const error = new Error('Couldn\'t resolve component "default" at "/login"')
+    onErrorFn(error, { fullPath: '/seim/login', name: 'Login' })
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(reload).toHaveBeenCalledWith('http://localhost/seim/login')
+    expect(storage.getItem(CHUNK_RELOAD_STORAGE_KEY)).toBeTruthy()
+
+    onErrorFn(error, { fullPath: '/seim/login', name: 'Login' })
+    expect(reload).toHaveBeenCalledTimes(1)
   })
 })

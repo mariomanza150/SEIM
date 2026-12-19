@@ -1,11 +1,12 @@
 """
 JWT authentication middleware for Django Channels WebSocket.
 
-Preferred: pass the access token via Sec-WebSocket-Protocol as
-``seim.jwt`` + ``<access_token>`` (never in the URL).
+Authenticate via Sec-WebSocket-Protocol as ``seim.jwt`` + ``<access_token>``.
+The access token must never appear in the WebSocket URL query string (proxy/CDN
+access logs capture URLs).
 
-Deprecated fallback: ``?token=<access_token>`` when
-``WEBSOCKET_ALLOW_QUERY_JWT`` is true (logs a warning).
+Deprecated emergency opt-in: ``?token=<access_token>`` only when
+``WEBSOCKET_ALLOW_QUERY_JWT`` is explicitly enabled (logs a warning).
 """
 
 from __future__ import annotations
@@ -23,6 +24,9 @@ logger = logging.getLogger(__name__)
 
 # Negotiated subprotocol name; the JWT itself is the next subprotocol value.
 WS_JWT_SUBPROTOCOL = "seim.jwt"
+
+# Close codes aligned with the Vue client AUTH_CLOSE_CODES (force token refresh).
+WS_CLOSE_UNAUTHORIZED = 4401
 
 
 def get_user_from_token(token_string):
@@ -58,7 +62,7 @@ def extract_token_from_subprotocols(subprotocols) -> tuple[str | None, str | Non
 
 
 def extract_token_from_query_string(query_string: bytes | str) -> str | None:
-    """Deprecated: read JWT from ``?token=`` query string."""
+    """Deprecated: read JWT from ``?token=`` query string (must stay opt-in)."""
     raw = (
         query_string.decode()
         if isinstance(query_string, bytes)
@@ -73,8 +77,8 @@ class JWTAuthMiddleware(BaseMiddleware):
     """
     Set scope['user'] from JWT for WebSocket connections.
 
-    Order: Sec-WebSocket-Protocol (preferred), then deprecated query token
-    when ``WEBSOCKET_ALLOW_QUERY_JWT`` is enabled.
+    Order: Sec-WebSocket-Protocol (required path), then deprecated query token
+    only when ``WEBSOCKET_ALLOW_QUERY_JWT`` is explicitly enabled.
     """
 
     async def __call__(self, scope, receive, send):
@@ -88,7 +92,7 @@ class JWTAuthMiddleware(BaseMiddleware):
             if token:
                 scope["seim_ws_subprotocol"] = subprotocol
             else:
-                allow_query = getattr(settings, "WEBSOCKET_ALLOW_QUERY_JWT", True)
+                allow_query = getattr(settings, "WEBSOCKET_ALLOW_QUERY_JWT", False)
                 if allow_query:
                     query_token = extract_token_from_query_string(
                         scope.get("query_string") or b""
@@ -115,6 +119,8 @@ class JWTAuthMiddleware(BaseMiddleware):
                     scope["user"] = user
                     if subprotocol:
                         scope["seim_ws_auth_via"] = "sec_websocket_protocol"
+                else:
+                    scope["seim_ws_auth_failed"] = True
         return await super().__call__(scope, receive, send)
 
 

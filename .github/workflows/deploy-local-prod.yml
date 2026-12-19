@@ -5,15 +5,14 @@
 #   2. Install with labels: self-hosted, windows, local-prod
 #   3. Or run: .\scripts\setup-local-prod-runner.ps1 (after downloading runner files)
 #
-# Triggers after CI succeeds on main/master, or manual dispatch.
+# Manual only: workflow_dispatch (no auto-deploy on push / CI success).
+# Deploy script takes the machine-wide maintenance lock
+# (%ProgramData%\ops\maintenance.lock via scripts/maintenance-lock.ps1).
+# ClamAV stays OFF (compose profile not enabled).
 
 name: Deploy local-prod
 
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [main, master]
   workflow_dispatch:
     inputs:
       no_cache:
@@ -32,6 +31,11 @@ on:
         options:
           - "false"
           - "true"
+      ref:
+        description: "Git ref to deploy (branch, tag, or SHA). Empty = current main HEAD after fetch."
+        required: false
+        default: ""
+        type: string
 
 concurrency:
   group: deploy-local-prod
@@ -43,17 +47,14 @@ jobs:
     runs-on: [self-hosted, Windows, local-prod]
     # A hung docker compose up once held this job for hours; the deploy script has its own hard timeouts too.
     timeout-minutes: 20
-    if: |
-      (github.event_name == 'workflow_dispatch') ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       (github.event.workflow_run.head_branch == 'main' || github.event.workflow_run.head_branch == 'master'))
 
     steps:
       - name: Sync repo and deploy
         shell: powershell
         env:
           # Set SEIM_REPO on the self-hosted runner machine (system/user env), not in the repo.
-          DEPLOY_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          DEPLOY_REF: ${{ github.event.inputs.ref }}
+          DEPLOY_SHA: ${{ github.sha }}
         run: |
           docker version
           docker compose version
@@ -66,15 +67,20 @@ jobs:
           }
           Set-Location $env:SEIM_REPO
           git fetch origin main
-          git checkout main
-          git reset --hard $env:DEPLOY_SHA
 
-          $deployArgs = @{ SkipPull = $true }
-          if ('${{ github.event.inputs.no_cache }}' -eq 'true') { $deployArgs.NoCache = $true }
-          if ('${{ github.event_name }}' -eq 'workflow_dispatch' -and '${{ github.event.inputs.skip_pull }}' -ne 'true') {
-            $deployArgs = @{}
-            if ('${{ github.event.inputs.no_cache }}' -eq 'true') { $deployArgs.NoCache = $true }
+          if ($env:DEPLOY_REF -and $env:DEPLOY_REF.Trim().Length -gt 0) {
+            git checkout --detach $env:DEPLOY_REF.Trim()
+          } elseif ('${{ github.event.inputs.skip_pull }}' -eq 'true') {
+            # Keep whatever is already checked out; still record SHA for logs.
+            Write-Host "skip_pull=true: deploying current checkout $($env:DEPLOY_SHA)"
+          } else {
+            git checkout main
+            git reset --hard origin/main
           }
+
+          $deployArgs = @{}
+          if ('${{ github.event.inputs.no_cache }}' -eq 'true') { $deployArgs.NoCache = $true }
+          if ('${{ github.event.inputs.skip_pull }}' -eq 'true') { $deployArgs.SkipPull = $true }
           .\scripts\deploy-local-prod.ps1 @deployArgs
 
           git checkout main
@@ -89,7 +95,9 @@ jobs:
           ## Local-prod deploy $status
           - **Health:** http://localhost:8020/health/live/ (Caddy → web)
           - **Compose project:** seim-localprod
-          - **Trigger:** ${{ github.event_name }}
+          - **Trigger:** workflow_dispatch (manual only)
+          - **Maintenance lock:** ``%ProgramData%\ops\maintenance.lock`` (scripts/maintenance-lock.ps1)
+          - **ClamAV:** OFF (profile not enabled)
           - **Migrate:** one-shot ``migrate`` profile after verified pg_dump (size + ``pg_restore --list``), before app up
           - **Rollout:** blue-green web/celery; beat stop/start; abort if free RAM &lt; 1.5 GiB
           "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8

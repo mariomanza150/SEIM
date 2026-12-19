@@ -440,7 +440,10 @@ class ProgramViewSet(viewsets.ModelViewSet):
         # Explicit order_by: Count() annotations clear Meta.ordering and make
         # paginated lists non-deterministic (UnorderedObjectListWarning).
         return (
-            Program.objects.select_related("application_form")
+            Program.objects.select_related(
+                "application_form",
+                "default_grade_scale",
+            )
             .prefetch_related(
                 "coordinators",
                 "field_requirements__required_from_status",

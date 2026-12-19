@@ -43,7 +43,13 @@ class JsonFormatter(logging.Formatter):
 
 
 class RequestIdMiddleware:
-    """Bind ``X-Request-ID`` (or a new id) to the request, its log records and the response."""
+    """Bind ``X-Request-ID`` (or a new id) to the request, its log records and the response.
+
+    The header is set on every HttpResponse that leaves this middleware, including
+    4xx/5xx responses produced by Django/DRF exception handling inside ``get_response``.
+    If an exception somehow escapes ``get_response``, it is re-raised after the
+    context var is cleared (outer handlers / the ASGI/WSGI server still see it).
+    """
 
     header = "X-Request-ID"
 
@@ -58,10 +64,14 @@ class RequestIdMiddleware:
         token = request_id_var.set(request_id)
         try:
             response = self.get_response(request)
+            response[self.header] = request_id
+            return response
         finally:
             request_id_var.reset(token)
-        response[self.header] = request_id
-        return response
+
+    def process_exception(self, request, exception):  # noqa: ARG002
+        # Ensure the context var still exposes the id while Django builds error pages.
+        return None
 
 
 def logging_config(fmt: str = "json", level: str = "INFO") -> dict:

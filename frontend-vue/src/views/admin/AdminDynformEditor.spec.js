@@ -134,4 +134,69 @@ describe('AdminDynformEditor', () => {
     await wrapper.get('[data-testid="dynforms-preview-toggle"]').trigger('click')
     expect(wrapper.find('[data-testid="dynforms-preview"]').exists()).toBe(false)
   })
+
+  it('exposes 44px reorder/delete targets with accessible names', async () => {
+    const i18n = createI18n({ legacy: false, locale: 'en', messages: { en } })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/help', name: 'HelpCenter', component: { template: '<div />' } },
+        { path: '/admin/dynforms', name: 'AdminDynforms', component: { template: '<div />' } },
+        { path: '/admin/dynforms/:id', name: 'AdminDynformEditor', component: AdminDynformEditor },
+      ],
+    })
+    await router.push({ name: 'AdminDynformEditor', params: { id: '7' } })
+    const wrapper = mount(AdminDynformEditor, { global: { plugins: [i18n, router] } })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="dynforms-add-email"]').trigger('click')
+    await wrapper.get('[data-testid="dynforms-add-date"]').trigger('click')
+    await flushPromises()
+
+    const moveUp = wrapper.findAll('[data-testid="dynforms-move-up"]')
+    const moveDown = wrapper.findAll('[data-testid="dynforms-move-down"]')
+    const remove = wrapper.findAll('[data-testid="dynforms-remove-field"]')
+    expect(moveUp).toHaveLength(2)
+    expect(moveUp[0].attributes('disabled')).toBeDefined()
+    expect(moveDown[1].attributes('disabled')).toBeDefined()
+    expect(moveUp[0].attributes('aria-label')).toBe('Move field up')
+    expect(moveDown[0].attributes('aria-label')).toBe('Move field down')
+    expect(remove[0].attributes('aria-label')).toBe('Remove field')
+    expect(moveUp[0].classes()).toContain('seim-tap-target')
+    expect(moveDown[0].classes()).toContain('dynforms-field-action')
+    expect(remove[0].classes()).toContain('seim-tap-target')
+
+    await moveUp[1].trigger('click')
+    expect(wrapper.get('[data-testid="dynforms-canvas"]').text().indexOf('Date')).toBeLessThan(
+      wrapper.get('[data-testid="dynforms-canvas"]').text().indexOf('Email'),
+    )
+  })
+
+  it('keeps sticky and header save actions synchronized', async () => {
+    const i18n = createI18n({ legacy: false, locale: 'en', messages: { en } })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/help', name: 'HelpCenter', component: { template: '<div />' } },
+        { path: '/admin/dynforms', name: 'AdminDynforms', component: { template: '<div />' } },
+        { path: '/admin/dynforms/:id', name: 'AdminDynformEditor', component: AdminDynformEditor },
+      ],
+    })
+    await router.push({ name: 'AdminDynformEditor', params: { id: '7' } })
+    const wrapper = mount(AdminDynformEditor, { global: { plugins: [i18n, router] } })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="dynforms-sticky-save"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="dynforms-save"]').classes()).toContain('d-lg-inline-flex')
+    expect(wrapper.get('[data-testid="dynforms-save-mobile"]').exists()).toBe(true)
+
+    mockPatch.mockImplementationOnce(
+      () => new Promise((resolve) => setTimeout(() => resolve({ data: {} }), 30)),
+    )
+    await wrapper.get('[data-testid="dynforms-save-mobile"]').trigger('click')
+    expect(wrapper.get('[data-testid="dynforms-save"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="dynforms-save-mobile"]').attributes('disabled')).toBeDefined()
+    await flushPromises()
+    expect(mockPatch).toHaveBeenCalled()
+  })
 })
