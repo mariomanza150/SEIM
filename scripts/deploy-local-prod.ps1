@@ -32,8 +32,10 @@ param(
     [switch]$SkipSmoke,
     [switch]$SkipRegistryPush,
     [switch]$SkipRollout,
+    [switch]$SkipPostDeployWatch,
     [double]$MinFreeMemoryGiB = 1.5,
     [int]$RolloutTimeoutSec = 180,
+    [int]$PostDeployWatchSec = 300,
     [int]$HealthTimeoutSec = 180,
     [int]$SmokeTimeoutSec = 240,
     [int]$RegistryTimeoutSec = 120,
@@ -188,7 +190,15 @@ function Invoke-PreMigrateDbBackup([string]$Project, [string]$Compose, [string]$
     if (-not (Test-Path $outFile)) {
         throw "pg_dump verification failed: dump file missing at $outFile"
     }
-    $dumpSize = (Get-Item -LiteralPath $outFile).Length
+    # Brief settle: Start-Process RedirectStandardOutput drains via an async pipe; under
+    # harness load Get-Item can observe 0 bytes before the drain finishes (same class as TOC).
+    # Still requires dumpSize >= DbBackupMinBytes — this only waits for the redirect to land.
+    $dumpSize = 0
+    for ($dumpAttempt = 1; $dumpAttempt -le 8; $dumpAttempt++) {
+        $dumpSize = (Get-Item -LiteralPath $outFile).Length
+        if ($dumpSize -ge $DbBackupMinBytes) { break }
+        Start-Sleep -Milliseconds (50 * $dumpAttempt)
+    }
     Write-Host "pg_dump size: $dumpSize bytes (minimum $DbBackupMinBytes)"
     if ($dumpSize -lt $DbBackupMinBytes) {
         throw "pg_dump verification failed: dump size $dumpSize bytes is below minimum $DbBackupMinBytes (SEIM_DB_BACKUP_MIN_BYTES)"
@@ -201,10 +211,26 @@ function Invoke-PreMigrateDbBackup([string]$Project, [string]$Compose, [string]$
         "exec", "-T", "db",
         "pg_restore", "--list"
     )
-    $verifyProc = Start-Process -FilePath "docker" -ArgumentList $verifyArgs -NoNewWindow -PassThru `
-        -RedirectStandardInput $outFile `
-        -RedirectStandardOutput $listOut `
-        -RedirectStandardError $listErr
+    # Retry Start-Process: RedirectStandardInput can throw Broken pipe if the child
+    # closes stdin early (seen under load in CI with the fake docker harness).
+    $verifyProc = $null
+    $verifyLaunchErr = $null
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        Remove-Item -Force $listOut, $listErr -ErrorAction SilentlyContinue
+        try {
+            $verifyProc = Start-Process -FilePath "docker" -ArgumentList $verifyArgs -NoNewWindow -PassThru `
+                -RedirectStandardInput $outFile `
+                -RedirectStandardOutput $listOut `
+                -RedirectStandardError $listErr
+            $verifyLaunchErr = $null
+            break
+        } catch {
+            $verifyLaunchErr = $_
+            if ($attempt -eq 3 -or ("$($_.Exception.Message)" -notmatch 'Broken pipe|pipe')) { throw }
+            Start-Sleep -Milliseconds (150 * $attempt)
+        }
+    }
+    if ($null -eq $verifyProc) { throw "pg_restore --list failed to start: $verifyLaunchErr" }
     $null = $verifyProc.Handle
     if (-not $verifyProc.WaitForExit($TimeoutSec * 1000)) {
         Write-Host "pg_restore --list did not finish in ${TimeoutSec}s; killing it" -ForegroundColor Red
@@ -215,7 +241,15 @@ function Invoke-PreMigrateDbBackup([string]$Project, [string]$Compose, [string]$
         $verr = if (Test-Path $listErr) { Get-Content $listErr -Raw } else { "" }
         throw "pg_restore --list failed (exit $($verifyProc.ExitCode)); dump not verified, migrate aborted: $verr"
     }
-    $toc = if (Test-Path $listOut) { Get-Content $listOut -Raw } else { "" }
+    # Brief settle: file redirects can briefly appear empty under harness load.
+    $toc = ""
+    for ($tocAttempt = 1; $tocAttempt -le 5; $tocAttempt++) {
+        if (Test-Path $listOut) {
+            $toc = Get-Content $listOut -Raw -ErrorAction SilentlyContinue
+            if ($toc -and $toc.Trim().Length -ge 1) { break }
+        }
+        Start-Sleep -Milliseconds (40 * $tocAttempt)
+    }
     if (-not $toc -or $toc.Trim().Length -lt 1) {
         throw "pg_restore --list produced empty TOC; dump not verified, migrate aborted"
     }
@@ -492,6 +526,87 @@ function Invoke-BeatBounce([string]$Project, [string]$Compose, [string]$EnvPath,
     if ($null -eq $code -or $code -ne 0) { throw "compose up celery-beat failed" }
 }
 
+function Send-DeploySlackAlert([string]$Text) {
+    # Incoming webhook URL from runner env / Actions secret — never commit the URL.
+    # Unset webhook: silently no-op (Slack is optional).
+    $url = $env:SEIM_DEPLOY_SLACK_WEBHOOK_URL
+    if ([string]::IsNullOrWhiteSpace($url)) { return }
+    try {
+        $body = @{ text = $Text } | ConvertTo-Json -Compress
+        Invoke-RestMethod -Uri $url -Method Post -ContentType "application/json; charset=utf-8" -Body $body -TimeoutSec 15 | Out-Null
+        Write-Host "Slack deploy alert sent"
+    } catch {
+        Write-Host "Slack deploy alert failed: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+}
+
+function Test-HealthOnce([string]$Url) {
+    try {
+        $response = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 5
+        return ($response.StatusCode -eq 200)
+    } catch {
+        return $false
+    }
+}
+
+function Test-LastGoodAvailable([string]$AppTag, [string]$ToeflTag) {
+    foreach ($img in @($AppTag, $ToeflTag)) {
+        $code = Invoke-Bounded @("image", "inspect", $img) 30 "docker image inspect $img"
+        if ($null -eq $code -or $code -ne 0) { return $false }
+    }
+    return $true
+}
+
+function Invoke-CodeOnlyRollback([string]$Project, [string]$Compose, [string]$EnvPath, [string[]]$ProfileArgs, [int]$TimeoutSec) {
+    # Roll images back to last-good. Never touches Postgres / migrate.
+    $appGood = "$LocalRegistry/seim-app:last-good"
+    $toeflGood = "$LocalRegistry/seim-toefl:last-good"
+    Write-Host "CODE-ONLY ROLLBACK to $appGood (DB unchanged)" -ForegroundColor Yellow
+
+    if (-not (Test-LastGoodAvailable $appGood $toeflGood)) {
+        throw "Cannot roll back: $appGood (and/or toefl last-good) does not exist yet. First successful deploy must promote last-good before rollback is available."
+    }
+
+    $env:SEIM_IMAGE_TAG = "last-good"
+    $script:AppImage = $appGood
+    $script:ToeflImage = $toeflGood
+
+    $pullApp = Invoke-Bounded @("pull", $script:AppImage) 120 "docker pull last-good app"
+    if ($null -eq $pullApp -or $pullApp -ne 0) {
+        throw "docker pull $($script:AppImage) failed (exit $pullApp); aborting rollback"
+    }
+    $pullToefl = Invoke-Bounded @("pull", $script:ToeflImage) 120 "docker pull last-good toefl"
+    if ($null -eq $pullToefl -or $pullToefl -ne 0) {
+        throw "docker pull $($script:ToeflImage) failed (exit $pullToefl); aborting rollback"
+    }
+
+    if ($SkipRollout) {
+        $upArgs = @("compose", "-p", $Project, "-f", $Compose, "--env-file", $EnvPath) + $ProfileArgs + @(
+            "up", "-d", "--no-build", "--force-recreate", "--wait", "--wait-timeout", "$TimeoutSec",
+            "web", "celery", "celery-beat", "caddy", "toefl")
+        $code = Invoke-Bounded $upArgs $TimeoutSec "compose rollback up"
+        if ($null -eq $code -or $code -ne 0) { throw "rollback compose up failed (exit $code)" }
+    } else {
+        $startCaddy = { Invoke-CaddyUp -ProfileArgs $ProfileArgs -UpTimeout $TimeoutSec -WaitTimeout $TimeoutSec }
+        Invoke-BlueGreenRollout -Project $Project -Compose $Compose -EnvPath $EnvPath -Service "web" -TimeoutSec $TimeoutSec -AfterNewHealthy $startCaddy
+        Invoke-BlueGreenRollout -Project $Project -Compose $Compose -EnvPath $EnvPath -Service "celery" -TimeoutSec $TimeoutSec
+        Invoke-BeatBounce -Project $Project -Compose $Compose -EnvPath $EnvPath -TimeoutSec $TimeoutSec
+        $toeflArgs = @("compose", "-p", $Project, "-f", $Compose, "--env-file", $EnvPath) + $ProfileArgs + @(
+            "up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout", "$TimeoutSec", "toefl")
+        $code = Invoke-Bounded $toeflArgs $TimeoutSec "compose rollback toefl"
+        if ($null -eq $code -or $code -ne 0) { throw "rollback toefl up failed (exit $code)" }
+    }
+
+    $healthy = $false
+    for ($i = 0; $i -lt 6; $i++) {
+        if (Test-HealthOnce $HealthUrl) { $healthy = $true; break }
+        Start-Sleep -Seconds 5
+    }
+    if (-not $healthy) {
+        throw "Rollback to last-good completed but $HealthUrl is still unhealthy after retries"
+    }
+}
+
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
     throw "Docker CLI not found. Start Docker Desktop and retry."
 }
@@ -701,7 +816,9 @@ try {
         $smokeTimeout = Get-StepTimeout $SmokeTimeoutSec "stack smoke test"
         Write-Step "Smoke-testing running stack (compose exec check --deploy + health URLs)"
         $smokeScript = Join-Path $PSScriptRoot "smoke-local-prod-image.ps1"
-        $smokeProc = Start-Process -FilePath "pwsh" -ArgumentList @(
+        # Prefer pwsh; fall back to Windows PowerShell 5.1 when PowerShell 7 is not installed.
+        $smokeShell = if (Get-Command pwsh -ErrorAction SilentlyContinue) { "pwsh" } else { "powershell" }
+        $smokeProc = Start-Process -FilePath $smokeShell -ArgumentList @(
             "-NoProfile", "-File", $smokeScript,
             "-Project", $ProjectName,
             "-ComposeFile", $ComposeFile,
@@ -717,6 +834,28 @@ try {
         }
         if ($smokeProc.ExitCode -ne 0) { throw "smoke test failed (exit $($smokeProc.ExitCode))" }
         Assert-LockHeld $heartbeat
+    }
+
+    # Watch after smoke and before promoting last-good so rollback still has the previous tag.
+    if (-not $SkipPostDeployWatch -and $PostDeployWatchSec -gt 0) {
+        Write-Step "Post-deploy health watch (${PostDeployWatchSec}s) before promoting last-good"
+        $watchDeadline = (Get-Date).AddSeconds($PostDeployWatchSec)
+        $rolledBack = $false
+        while ((Get-Date) -lt $watchDeadline) {
+            Assert-LockHeld $heartbeat
+            if (-not (Test-HealthOnce $HealthUrl)) {
+                $msg = "SEIM local-prod health failed within ${PostDeployWatchSec}s after deploying $($env:SEIM_IMAGE_TAG); rolling back images to last-good (DB untouched)."
+                Write-Host $msg -ForegroundColor Red
+                Send-DeploySlackAlert $msg
+                Invoke-CodeOnlyRollback -Project $ProjectName -Compose $ComposeFile -EnvPath $EnvFile -ProfileArgs $profileArgs -TimeoutSec (Get-StepTimeout $RolloutTimeoutSec "rollback")
+                $rolledBack = $true
+                throw "Deploy rolled back to last-good after post-deploy health failure"
+            }
+            Start-Sleep -Seconds 15
+        }
+        if (-not $rolledBack) {
+            Write-Host "Post-deploy watch passed"
+        }
     }
 
     Write-Step "Promoting $AppImage to last-good (local registry)"
