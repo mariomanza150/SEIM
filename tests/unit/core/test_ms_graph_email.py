@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 from io import StringIO
 from unittest.mock import MagicMock, patch
 
@@ -342,6 +343,14 @@ def test_ms_graph_device_code_requires_client_id(monkeypatch):
         call_command("ms_graph_device_code")
 
 
+def _enable_ms_graph_logger():
+    """Re-enable after dictConfig(disable_existing_loggers=True) in other tests."""
+    graph_logger = logging.getLogger("core.email.ms_graph")
+    graph_logger.disabled = False
+    graph_logger.setLevel(logging.WARNING)
+    return graph_logger
+
+
 @override_settings(**GRAPH_SETTINGS)
 @patch("core.email.ms_graph.time.sleep", return_value=None)
 @patch("core.email.ms_graph.requests.post")
@@ -357,6 +366,7 @@ def test_poll_device_code_authorization_declined_logs_warning(
     }
     mock_post.return_value = resp
 
+    _enable_ms_graph_logger()
     with caplog.at_level("WARNING", logger="core.email.ms_graph"):
         with pytest.raises(MicrosoftGraphAuthError, match="authorization_declined"):
             poll_device_code("device-xyz", interval=1, expires_in=60)
@@ -386,6 +396,7 @@ def test_poll_device_code_expired_token_logs_warning(mock_post, _sleep, caplog):
     }
     mock_post.return_value = resp
 
+    _enable_ms_graph_logger()
     with caplog.at_level("WARNING", logger="core.email.ms_graph"):
         with pytest.raises(MicrosoftGraphAuthError, match="expired_token"):
             poll_device_code("device-xyz", interval=1, expires_in=60)
