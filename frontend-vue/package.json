@@ -12,7 +12,7 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
-    "@bpmn-io/properties-panel": "^3.60.2",
+    "@bpmn-io/properties-panel": "^3.62.0",
     "@sentry/vue": "^11.20.0",
     "axios": "^1.21.1",
     "bootstrap": "^5.3.9",
