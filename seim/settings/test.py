@@ -180,8 +180,8 @@ MIDDLEWARE = [
 # Disable static files collection
 STATICFILES_STORAGE = "django.contrib.staticfiles.storage.StaticFilesStorage"
 
-# Quiet logging for tests. Keep seim.audit configured so dictConfig restores
-# do not leave it disabled for audit caplog assertions.
+# Quiet logging for tests. Keep seim.audit and core.email.ms_graph configured so
+# dictConfig restores do not leave those loggers disabled for caplog assertions.
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": True,
@@ -199,6 +199,11 @@ LOGGING = {
             "handlers": ["null"],
             "level": "INFO",
             "propagate": False,
+        },
+        "core.email.ms_graph": {
+            "handlers": ["null"],
+            "level": "WARNING",
+            "propagate": True,
         },
     },
 }
