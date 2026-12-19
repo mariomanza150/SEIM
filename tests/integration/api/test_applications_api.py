@@ -439,10 +439,21 @@ class TestApplicationsAPI(APITestCase):
 
     def test_application_search_matches_student_name(self):
         """Review-queue search placeholder includes student name, not only email/username."""
+        # Pin username/email: random Faker values can contain "lopez"/"diego" and match the search.
         student = self.create_user(
-            role="student", first_name="Diego", last_name="Lopez"
+            role="student",
+            first_name="Diego",
+            last_name="Lopez",
+            username="name_search_student",
+            email="name.search.student@example.test",
         )
-        other = self.create_user(role="student", first_name="Elena", last_name="Vargas")
+        other = self.create_user(
+            role="student",
+            first_name="Elena",
+            last_name="Vargas",
+            username="name_search_other",
+            email="name.search.other@example.test",
+        )
         program = self.create_program(name="DAAD Name Search Program")
         app = self.create_application(student=student, program=program)
         self.create_application(student=other, program=program)
