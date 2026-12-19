@@ -47,6 +47,27 @@ class TestProductionDatabaseHealthChecks(SimpleTestCase):
             re.compile(r'CONN_MAX_AGE".*default=60'),
         )
 
+    def test_production_enables_libpq_tcp_keepalives(self):
+        source = (REPO_ROOT / "seim" / "settings" / "production.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('setdefault("keepalives", 1)', source)
+        self.assertRegex(
+            source,
+            re.compile(r'keepalives_idle".*default=30', re.DOTALL),
+        )
+        self.assertRegex(
+            source,
+            re.compile(r'keepalives_interval".*default=10', re.DOTALL),
+        )
+        self.assertRegex(
+            source,
+            re.compile(r'keepalives_count".*default=5', re.DOTALL),
+        )
+        env_example = (REPO_ROOT / "env.example").read_text(encoding="utf-8")
+        self.assertIn("CONN_HEALTH_CHECKS=true", env_example)
+        self.assertIn("DB_KEEPALIVES_IDLE", env_example)
+
 
 class TestComposeHealthDependsOn(SimpleTestCase):
     def test_compose_files_use_pg_and_redis_healthchecks(self):
