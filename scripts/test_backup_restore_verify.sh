@@ -24,19 +24,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
 
-load_env() {
-  local f
-  for f in "${REPO_ROOT}/.env.local-prod" "${REPO_ROOT}/.env.lean" "${REPO_ROOT}/.env.prod" "${REPO_ROOT}/.env"; do
-    if [[ -f "${f}" ]]; then
-      set -a
-      # shellcheck disable=SC1090
-      source "${f}"
-      set +a
-      return 0
-    fi
-  done
-}
-load_env
+# shellcheck source=load_env_file.sh
+source "${SCRIPT_DIR}/load_env_file.sh"
+load_repo_env "${REPO_ROOT}"
 
 INPUT="${1:-}"
 if [[ -z "${INPUT}" || ! -f "${INPUT}" ]]; then
