@@ -28,7 +28,8 @@
   "pagination": {
     "previous": "Previous",
     "next": "Next",
-    "pageNumberAria": "Page {n}"
+    "pageNumberAria": "Page {n}",
+    "pageOf": "{page} / {total}"
   },
   "common": {
     "close": "Close",
@@ -1344,7 +1345,10 @@
     "optionsHelp": "One option per line as Label|value.",
     "preview": "Preview",
     "showPreview": "Show preview",
-    "hidePreview": "Hide preview"
+    "hidePreview": "Hide preview",
+    "moveFieldUp": "Move field up",
+    "moveFieldDown": "Move field down",
+    "removeField": "Remove field"
   },
   "adminData": {
     "title": "Data management",
