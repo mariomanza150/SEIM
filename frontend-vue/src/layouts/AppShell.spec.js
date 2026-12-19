@@ -28,6 +28,9 @@ vi.mock('@/services/api', () => ({
           },
         })
       }
+      if (url === '/api/ops-notices/') {
+        return Promise.resolve({ data: { notices: [] } })
+      }
       return Promise.resolve({ data: { results: [], count: 0 } })
     }),
     patch: vi.fn().mockResolvedValue({ data: {} }),
@@ -274,6 +277,53 @@ describe('AppShell navbar', () => {
     expect(helpLinks.length).toBeGreaterThan(0)
     expect(helpLinks[0].attributes('href')).toContain('/HelpCenter')
     wrapper.unmount()
+  })
+
+  it('shows staff ops notices when reconnect is required', async () => {
+    const api = (await import('@/services/api')).default
+    authStoreMock.canUseStaffReviewQueue = true
+    try {
+      api.get.mockImplementation((url) => {
+        if (url === '/api/ops-notices/') {
+          return Promise.resolve({
+            data: {
+              notices: [
+                {
+                  id: 'ms_graph_reconnect',
+                  severity: 'warning',
+                  message:
+                    'Microsoft Graph email reconnect required. Run: python manage.py ms_graph_device_code',
+                },
+              ],
+            },
+          })
+        }
+        if (url === '/api/features/') {
+          return Promise.resolve({ data: { scholarships_enabled: true } })
+        }
+        if (url === '/api/branding/') {
+          return Promise.resolve({
+            data: {
+              logo_url: '',
+              nav_brand: 'SEIM',
+              short_name: 'SEIM',
+              name: 'SEIM',
+              theme_css: 'brand/theme.css',
+              theme: {},
+            },
+          })
+        }
+        return Promise.resolve({ data: {} })
+      })
+
+      const { wrapper } = await mountShell()
+      const banner = wrapper.get('[data-testid="ops-notices-banner"]')
+      expect(banner.text()).toContain('Ops notice:')
+      expect(banner.text()).toContain('ms_graph_device_code')
+      wrapper.unmount()
+    } finally {
+      authStoreMock.canUseStaffReviewQueue = false
+    }
   })
 
   describe('sidebar collapse and route scroll', () => {
