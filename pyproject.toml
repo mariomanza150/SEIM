@@ -91,7 +91,7 @@ dev = [
     "mypy==1.18.2",
     "django-stubs==5.2.7",
     "types-requests==2.33.0.20261030",
-    "types-PyYAML==6.0.12.20260906",
+    "types-PyYAML==6.0.12.20261206",
     # Code complexity and quality
     "radon==6.0.1",
     "mccabe==0.7.0",
