@@ -7,7 +7,7 @@ from django.test import RequestFactory, TestCase
 if "wagtail" not in settings.INSTALLED_APPS:
     pytest.skip("Wagtail disabled in test settings", allow_module_level=True)
 from django.utils import timezone
-from wagtail.models import Page
+from wagtail.models import Page, Site
 
 from cms.models import ProgramIndexPage, ProgramPage
 from exchange.models import Program
@@ -24,6 +24,13 @@ class ProgramDiscoveryPageTests(TestCase):
         )
         self.root.add_child(instance=self.index_page)
         self.index_page.save_revision().publish()
+
+        # Wagtail only resolves public URLs for pages under the site root.
+        # Attach the index as the default site root so ProgramPage.url is set
+        # (required after Wagtail 8; pages outside the site tree return url=None).
+        site = Site.objects.get(is_default_site=True)
+        site.root_page = self.index_page
+        site.save()
 
         today = timezone.localdate()
         self.active_program = Program.objects.create(
