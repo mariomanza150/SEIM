@@ -24,19 +24,29 @@
     <PageStateShell
       :loading="loading"
       :error="loadError"
-      :empty="!programs.length && !loading && !loadError"
+      :empty="showEmptyCatalog"
       :empty-title="t('programComparePage.emptyPrograms')"
       skeleton="table"
       :loading-label="t('programComparePage.loadingPrograms')"
     >
         <div class="card mb-4">
           <div class="card-body">
-            <label class="form-label fw-semibold">{{
+            <label class="form-label fw-semibold" for="program-compare-search">{{
               t('programComparePage.pickerLabel', { current: selectedIds.length, max: maxCompare })
             }}</label>
-            <div class="row g-2 program-picker-scroll">
+            <input
+              id="program-compare-search"
+              v-model="searchQuery"
+              type="search"
+              class="form-control mb-3"
+              data-testid="program-compare-search"
+              :placeholder="t('programComparePage.searchPlaceholder')"
+              autocomplete="off"
+              @input="onSearchInput"
+            >
+            <div class="row g-2 program-picker-scroll" data-testid="program-compare-picker">
               <div
-                v-for="p in programs"
+                v-for="p in pickerPrograms"
                 :key="p.id"
                 class="col-md-6 col-xl-4"
               >
@@ -53,10 +63,34 @@
                 </div>
               </div>
             </div>
-            <div class="mt-3 d-flex flex-wrap gap-2">
+            <p
+              v-if="!optionsLoading && !pickerPrograms.length"
+              class="small text-muted mb-0 mt-2"
+              data-testid="program-compare-no-results"
+            >
+              {{ t('programComparePage.noSearchResults') }}
+            </p>
+            <div class="mt-3 d-flex flex-wrap gap-2 align-items-center">
               <button type="button" class="btn btn-outline-secondary btn-sm" @click="clearSelection">
                 {{ t('programComparePage.clearSelection') }}
               </button>
+              <button
+                v-if="hasMoreOptions"
+                type="button"
+                class="btn btn-outline-primary btn-sm"
+                data-testid="program-compare-load-more"
+                :disabled="optionsLoading"
+                @click="loadMoreOptions"
+              >
+                {{ optionsLoading ? t('programComparePage.loadingMore') : t('programComparePage.loadMore') }}
+              </button>
+              <span
+                v-else-if="optionsLoading"
+                class="small text-muted"
+                data-testid="program-compare-options-loading"
+              >
+                {{ t('programComparePage.loadingMore') }}
+              </span>
             </div>
           </div>
         </div>
@@ -193,7 +227,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import api from '@/services/api'
@@ -208,23 +242,68 @@ import {
 } from '@/utils/programCompareQuery'
 import { formatDate as formatCalendarDate } from '@/utils/formatters'
 
+const OPTIONS_PAGE_SIZE = 20
+const SEARCH_DEBOUNCE_MS = 300
+const QUERY_SYNC_DEBOUNCE_MS = 250
+
 const route = useRoute()
 const router = useRouter()
 const { t, locale } = useI18n()
 const { error: errorToast } = useToast()
 
 const maxCompare = MAX_COMPARE_PROGRAMS
-const programs = ref([])
+/** Paginated/search options shown in the picker. */
+const optionPrograms = ref([])
+/** Selected programs resolved by id (deep links + checkbox picks). */
+const selectedDetails = ref([])
 const loading = ref(true)
 const loadError = ref('')
+const optionsLoading = ref(false)
+const hasMoreOptions = ref(false)
+const optionPage = ref(1)
+const searchQuery = ref('')
 const selectedIds = ref([])
+const initialCatalogEmpty = ref(false)
 
 let querySyncTimer = null
+let searchTimer = null
+let isPageActive = true
+let optionsRequestSeq = 0
+
+const showEmptyCatalog = computed(
+  () =>
+    initialCatalogEmpty.value &&
+    !loading.value &&
+    !loadError.value &&
+    !selectedIds.value.length &&
+    !searchQuery.value.trim(),
+)
+
+const pickerPrograms = computed(() => {
+  const seen = new Set()
+  const rows = []
+  for (const p of selectedDetails.value) {
+    if (p?.id == null || seen.has(p.id)) continue
+    seen.add(p.id)
+    rows.push(p)
+  }
+  for (const p of optionPrograms.value) {
+    if (p?.id == null || seen.has(p.id)) continue
+    seen.add(p.id)
+    rows.push(p)
+  }
+  return rows
+})
 
 const selectedPrograms = computed(() => {
-  const order = selectedIds.value
-  const map = new Map(programs.value.map((p) => [p.id, p]))
-  return order.map((id) => map.get(id)).filter(Boolean)
+  const map = new Map()
+  for (const p of selectedDetails.value) {
+    if (p?.id != null) map.set(p.id, p)
+  }
+  for (const p of optionPrograms.value) {
+    if (p?.id != null && !map.has(p.id)) map.set(p.id, p)
+  }
+  return selectedIds.value.map((id) => map.get(id)).filter(Boolean)
 })
 
 function formatDate(d) {
@@ -242,50 +321,116 @@ function truncate(text, len) {
   return `${s.slice(0, len)}…`
 }
 
+function rememberSelectedProgram(program) {
+  if (!program?.id) return
+  if (selectedDetails.value.some((p) => p.id === program.id)) return
+  selectedDetails.value = [...selectedDetails.value, program]
+}
+
 function toggleId(id, checked) {
   if (checked) {
     if (selectedIds.value.includes(id)) return
     if (selectedIds.value.length >= maxCompare) return
     selectedIds.value = [...selectedIds.value, id]
+    const fromOptions = optionPrograms.value.find((p) => p.id === id)
+    if (fromOptions) rememberSelectedProgram(fromOptions)
   } else {
     selectedIds.value = selectedIds.value.filter((x) => x !== id)
+    selectedDetails.value = selectedDetails.value.filter((p) => p.id !== id)
   }
 }
 
 function clearSelection() {
   selectedIds.value = []
+  selectedDetails.value = []
 }
 
-async function fetchAllActivePrograms() {
-  const acc = []
-  let page = 1
-  const pageSize = 50
-  for (;;) {
-    const { data } = await api.get('/api/programs/', {
-      params: {
-        is_active: true,
-        ordering: 'name',
-        page,
-        page_size: pageSize,
-      },
-    })
-    const chunk = data.results ?? data ?? []
-    acc.push(...chunk)
-    if (!data.next) break
-    page += 1
-    if (page > 100) break
+function clearQuerySyncTimer() {
+  if (querySyncTimer != null) {
+    clearTimeout(querySyncTimer)
+    querySyncTimer = null
   }
-  return acc
+}
+
+function clearSearchTimer() {
+  if (searchTimer != null) {
+    clearTimeout(searchTimer)
+    searchTimer = null
+  }
+}
+
+function canSyncQuery() {
+  return isPageActive && route.name === 'ProgramCompare'
+}
+
+async function fetchOptionsPage({ page = 1, append = false } = {}) {
+  const seq = ++optionsRequestSeq
+  optionsLoading.value = true
+  try {
+    const params = {
+      is_active: true,
+      ordering: 'name',
+      page,
+      page_size: OPTIONS_PAGE_SIZE,
+    }
+    const q = searchQuery.value.trim()
+    if (q) params.search = q
+    const { data } = await api.get('/api/programs/', { params })
+    if (seq !== optionsRequestSeq || !isPageActive) return
+    const chunk = data.results ?? data ?? []
+    optionPrograms.value = append ? [...optionPrograms.value, ...chunk] : chunk
+    hasMoreOptions.value = Boolean(data.next)
+    optionPage.value = page
+  } finally {
+    if (seq === optionsRequestSeq) optionsLoading.value = false
+  }
+}
+
+async function fetchProgramsByIds(ids) {
+  const unique = [...new Set((ids || []).filter(Boolean))]
+  if (!unique.length) return []
+  const results = await Promise.all(
+    unique.map(async (id) => {
+      try {
+        const { data } = await api.get(`/api/programs/${id}/`)
+        return data
+      } catch {
+        return null
+      }
+    }),
+  )
+  return results.filter(Boolean)
+}
+
+async function loadMoreOptions() {
+  if (!hasMoreOptions.value || optionsLoading.value) return
+  await fetchOptionsPage({ page: optionPage.value + 1, append: true })
+}
+
+function onSearchInput() {
+  clearSearchTimer()
+  searchTimer = setTimeout(() => {
+    searchTimer = null
+    if (!isPageActive) return
+    fetchOptionsPage({ page: 1, append: false })
+  }, SEARCH_DEBOUNCE_MS)
 }
 
 onMounted(async () => {
   loading.value = true
   loadError.value = ''
   try {
-    programs.value = await fetchAllActivePrograms()
     const fromQuery = parseCompareIdsFromQuery(route.query)
-    const valid = new Set(programs.value.map((p) => p.id))
-    selectedIds.value = fromQuery.filter((id) => valid.has(id))
+    const [, selected] = await Promise.all([
+      fetchOptionsPage({ page: 1, append: false }),
+      fromQuery.length ? fetchProgramsByIds(fromQuery) : Promise.resolve([]),
+    ])
+    if (!isPageActive) return
+    selectedDetails.value = selected
+    const validIds = new Set(selected.map((p) => p.id))
+    selectedIds.value = fromQuery.filter((id) => validIds.has(id))
+    initialCatalogEmpty.value =
+      !optionPrograms.value.length && !selectedIds.value.length && !searchQuery.value.trim()
   } catch (e) {
     console.error(e)
     loadError.value = t('programComparePage.loadError')
@@ -295,18 +440,25 @@ onMounted(async () => {
   }
 })
 
+onBeforeUnmount(() => {
+  isPageActive = false
+  clearQuerySyncTimer()
+  clearSearchTimer()
+})
+
 watch(
   selectedIds,
   (ids) => {
-    if (querySyncTimer != null) clearTimeout(querySyncTimer)
+    clearQuerySyncTimer()
     querySyncTimer = setTimeout(() => {
       querySyncTimer = null
+      if (!canSyncQuery()) return
       const next = { ...route.query }
       const param = compareIdsToQueryParam(ids)
       if (param) next.ids = param
       else delete next.ids
       router.replace({ query: next })
-    }, 250)
+    }, QUERY_SYNC_DEBOUNCE_MS)
   },
   { deep: true },
 )

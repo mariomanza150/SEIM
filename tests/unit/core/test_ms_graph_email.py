@@ -25,6 +25,7 @@ from core.email.ms_graph import (
     is_reconnect_required,
     mark_reconnect_required,
     persist_refresh_token,
+    poll_device_code,
     refresh_access_token,
     send_mail_payload,
 )
@@ -339,3 +340,62 @@ def test_ms_graph_device_code_requires_client_id(monkeypatch):
     monkeypatch.delenv("MS_GRAPH_CLIENT_ID", raising=False)
     with pytest.raises(CommandError, match="MS_GRAPH_CLIENT_ID"):
         call_command("ms_graph_device_code")
+
+
+@override_settings(**GRAPH_SETTINGS)
+@patch("core.email.ms_graph.time.sleep", return_value=None)
+@patch("core.email.ms_graph.requests.post")
+def test_poll_device_code_authorization_declined_logs_warning(
+    mock_post, _sleep, caplog
+):
+    """User decline is a terminal flow state — warning, not error."""
+    resp = MagicMock()
+    resp.status_code = 400
+    resp.json.return_value = {
+        "error": "authorization_declined",
+        "error_description": "The user declined to consent.",
+    }
+    mock_post.return_value = resp
+
+    with caplog.at_level("WARNING", logger="core.email.ms_graph"):
+        with pytest.raises(MicrosoftGraphAuthError, match="authorization_declined"):
+            poll_device_code("device-xyz", interval=1, expires_in=60)
+
+    assert mock_post.call_count == 1
+    assert any(
+        "authorization_declined" in record.getMessage()
+        and record.levelname == "WARNING"
+        for record in caplog.records
+    )
+    assert not any(
+        "Device code poll failed" in record.getMessage() and record.levelname == "ERROR"
+        for record in caplog.records
+    )
+
+
+@override_settings(**GRAPH_SETTINGS)
+@patch("core.email.ms_graph.time.sleep", return_value=None)
+@patch("core.email.ms_graph.requests.post")
+def test_poll_device_code_expired_token_logs_warning(mock_post, _sleep, caplog):
+    """Expired device code is a terminal flow state — warning, not error."""
+    resp = MagicMock()
+    resp.status_code = 400
+    resp.json.return_value = {
+        "error": "expired_token",
+        "error_description": "The device code has expired.",
+    }
+    mock_post.return_value = resp
+
+    with caplog.at_level("WARNING", logger="core.email.ms_graph"):
+        with pytest.raises(MicrosoftGraphAuthError, match="expired_token"):
+            poll_device_code("device-xyz", interval=1, expires_in=60)
+
+    assert mock_post.call_count == 1
+    assert any(
+        "expired_token" in record.getMessage() and record.levelname == "WARNING"
+        for record in caplog.records
+    )
+    assert not any(
+        "Device code poll failed" in record.getMessage() and record.levelname == "ERROR"
+        for record in caplog.records
+    )
