@@ -162,6 +162,18 @@ WebSocket connection endpoint: `ws://your-domain/ws/notifications/`
 
 In production with HTTPS: `wss://your-domain/ws/notifications/`
 
+### Authentication (no token in the URL)
+
+Pass the JWT access token in the handshake `Sec-WebSocket-Protocol` header as
+two values: `seim.jwt` then the access token. The Vue client does this via
+`new WebSocket(url, ['seim.jwt', accessToken])`.
+
+Do **not** put the access token in the WebSocket URL query string — URL query
+parameters are written to server, proxy, and CDN access logs.
+
+A deprecated `?token=` fallback exists only when `WEBSOCKET_ALLOW_QUERY_JWT=true`
+(default `false`). Leave it disabled.
+
 ---
 
 ## Testing
@@ -351,8 +363,10 @@ services:
 ### Authentication
 
 - WebSocket connections require authentication
-- JWT tokens or Django session supported
-- Unauthenticated connections are rejected
+- Preferred: JWT via `Sec-WebSocket-Protocol` (`seim.jwt` + access token)
+- Django session auth also works when present
+- Unauthenticated, expired, or invalid JWT connections are rejected (close code `4401`)
+- Never put JWTs in the WebSocket URL
 
 ### Authorization
 

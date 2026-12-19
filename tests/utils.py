@@ -8,6 +8,7 @@ that can be used across all test modules.
 import json
 import os
 import tempfile
+import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -41,10 +42,12 @@ class TestUtils:
         **kwargs,
     ) -> User:
         """Create a test user with specified role."""
+        # Faker usernames/emails can collide across many users in one run;
+        # use uuid suffixes so defaults never hit UNIQUE constraints.
         if username is None:
-            username = fake.user_name()
+            username = f"user_{uuid.uuid4().hex[:12]}"
         if email is None:
-            email = fake.email()
+            email = f"user_{uuid.uuid4().hex[:12]}@example.com"
 
         kwargs.setdefault("first_name", "Test")
         kwargs.setdefault("middle_name", "Q")

@@ -12,7 +12,7 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
-    "@bpmn-io/properties-panel": "^3.60.2",
+    "@bpmn-io/properties-panel": "^3.62.0",
     "@sentry/vue": "^11.20.0",
     "axios": "^1.21.1",
     "bootstrap": "^5.3.9",
@@ -21,7 +21,7 @@
     "bpmn-js-properties-panel": "^5.65.4",
     "html2canvas": "^1.4.1",
     "pinia": "^4.1.0",
-    "vue": "^3.5.46",
+    "vue": "^3.5.47",
     "vue-i18n": "^11.4.24",
     "vue-router": "^5.5.1"
   },
@@ -31,7 +31,7 @@
     "@vue/test-utils": "^2.6.0",
     "eslint": "^10.17.0",
     "jsdom": "^27.4.0",
-    "prettier": "^3.10.1",
+    "prettier": "^3.10.2",
     "sass": "^1.108.2",
     "vite": "^8.4.0",
     "vitest": "^4.0.18"
