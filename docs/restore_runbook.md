@@ -2,7 +2,9 @@
 
 Operator procedure to restore PostgreSQL from a verified custom-format (`pg_dump -Fc`) backup. Use placeholders only — never commit real hostnames, IPs, emails, or credentials.
 
-**Related:** [deployment.md](deployment.md) (daily S3 backups), [docker_memory_budget.md](docker_memory_budget.md), pre-migrate dump verification in `scripts/deploy-local-prod.ps1` (#329). Image-only rollback (#302) **never** restores the DB.
+**Related:** [deployment.md](deployment.md) (daily S3 backups + encrypted offsite), [docker_memory_budget.md](docker_memory_budget.md), pre-migrate dump verification in `scripts/deploy-local-prod.ps1` (#329). Image-only rollback (#302) **never** restores the DB.
+
+**Encrypted dumps:** decrypt with `age -d -i "$AGE_IDENTITY_FILE"` (or run `scripts/test_backup_restore_verify.sh file.dump.age`) before the steps below. Never commit age identities.
 
 ## Before you start
 

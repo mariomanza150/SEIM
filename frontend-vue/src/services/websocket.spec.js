@@ -112,7 +112,19 @@ describe('NotificationWebSocket reconnect and heartbeat', () => {
 
     expect(sockets[0].url).not.toContain('token=')
     expect(sockets[0].url).not.toContain('access-token')
+    expect(sockets[0].url).toMatch(/\/ws\/notifications\/?$/)
     expect(sockets[0].protocols).toEqual([WS_JWT_SUBPROTOCOL, 'access-token'])
+  })
+
+  it('never places bearer-like JWT material in the websocket URL', () => {
+    const jwt =
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.signature'
+    const ws = new NotificationWebSocket()
+    ws.connect(jwt)
+
+    expect(sockets[0].url).not.toContain(jwt)
+    expect(sockets[0].url).not.toMatch(/[?&](token|access_token|jwt)=/i)
+    expect(sockets[0].protocols).toEqual([WS_JWT_SUBPROTOCOL, jwt])
   })
 
   it('sends ping heartbeats while connected', () => {

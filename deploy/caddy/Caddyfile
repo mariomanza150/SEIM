@@ -15,7 +15,7 @@
 		health_uri /health/live/
 		health_interval 3s
 		health_timeout 2s
-		health_statuses 2xx
+		health_status 2xx
 		fail_duration 5s
 		unhealthy_latency 5s
 	}

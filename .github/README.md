@@ -24,9 +24,9 @@ Runs on: push to `main` / `master`, or `workflow_dispatch`
 
 ### 2b. Deploy local-prod (`deploy-local-prod.yml`)
 
-Runs on: **after CI succeeds** on `main` / `master`, or `workflow_dispatch`
+Runs on: **`workflow_dispatch` only** (manual). Does **not** auto-deploy on push or CI success.
 
-**Target:** Docker Compose project **`seim-localprod`** (`docker-compose.local-prod.yml`) on **this machine** — app at `http://localhost:8020`.
+**Target:** Docker Compose project **`seim-localprod`** (`docker-compose.local-prod.yml`) on **this machine** — app at `http://localhost:8020`. ClamAV stays **OFF**.
 
 **Persistent logs:** named volume `logs_prod_volume` → `/app/logs` on `web`, `celery`, and `celery-beat`, with per-process `LOG_FILE` (`web.log` / `celery.log` / `celery-beat.log`) and Django rotating file handlers. Inspect with e.g. `docker compose -p seim-localprod -f docker-compose.local-prod.yml exec web tail -n 100 /app/logs/web.log`.
 
@@ -49,11 +49,11 @@ Runs on: **after CI succeeds** on `main` / `master`, or `workflow_dispatch`
    ```powershell
    .\scripts\setup-maintenance-lock-dir.ps1
    ```
-6. Push to `main` → CI green → **Deploy local-prod** runs automatically.
+6. After CI is green on `main`, open **Actions → Deploy local-prod → Run workflow** (manual). Optional inputs: `no_cache`, `skip_pull`, `ref`.
 
 **Migrate path:** deploy brings up `db`/`redis`, takes a `pg_dump`, **verifies** it (`size >= SEIM_DB_BACKUP_MIN_BYTES` + `pg_restore --list`), then runs the one-shot Compose `migrate` profile and rolls out app containers. An unverified dump aborts the deploy before migrate. Web startup no longer runs `migrate` (schema is the migrate profile). `scripts/local-prod-web-entry.sh` still runs `collectstatic --noinput` **before** gunicorn so WhiteNoise sees a populated `STATIC_ROOT` (statics are also baked in `Dockerfile.prod`).
 
-**Local registry (no GHCR):** `deploy/docker-compose.registry.yml` runs `registry:2` on `127.0.0.1:${LOCAL_REGISTRY_PORT:-5000}` only. Deploy builds `LOCAL_REGISTRY/seim-app:<git-sha>` (and `seim-toefl`), pushes the SHA tag, deploys that exact tag, then smoke-tests the **running** stack (`docker compose exec` + `/health/live/` + `/health/` — no `docker run`), then promotes `last-good` after health passes. Configure Docker Engine `insecure-registries` for the loopback address. Do not use a GitHub token or GHCR on this path.
+**Local registry (no GHCR):** `deploy/docker-compose.registry.yml` runs `registry:2` on `127.0.0.1:${LOCAL_REGISTRY_PORT:-5000}` only. Deploy builds `LOCAL_REGISTRY/seim-app:<git-sha>` (and `seim-toefl`), pushes the SHA tag, deploys that exact tag, smoke-tests the **running** stack (`docker compose exec` + `/health/live/` + `/health/` — no `docker run`), watches health for 5 minutes, then promotes `last-good`. If health fails during the watch, images roll back to `last-good` (**never** reverts the DB); Slack notifies only when `SEIM_DEPLOY_SLACK_WEBHOOK_URL` is set on the runner (optional — unset is a silent no-op; document the secret name only, never commit the URL). Configure Docker Engine `insecure-registries` for the loopback address. Do not use a GitHub token or GHCR on this path.
 
 **Maintenance lock and timeouts:** the deploy takes the machine-wide maintenance lock
 (`C:\ProgramData\ops\maintenance.lock`, `scripts/maintenance-lock.ps1`, same protocol as local-ai-stack) before the
