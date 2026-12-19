@@ -138,6 +138,15 @@ DATABASES["default"]["CONN_MAX_AGE"] = env.int("CONN_MAX_AGE", default=60)
 DATABASES["default"]["CONN_HEALTH_CHECKS"] = env.bool(
     "CONN_HEALTH_CHECKS", default=True
 )
+# libpq TCP keepalives so idle pooled connections are less likely to be dropped
+# silently by middleboxes / Postgres before Django reuses them.
+_db_options = DATABASES["default"].setdefault("OPTIONS", {})
+_db_options.setdefault("keepalives", 1)
+_db_options.setdefault("keepalives_idle", env.int("DB_KEEPALIVES_IDLE", default=30))
+_db_options.setdefault(
+    "keepalives_interval", env.int("DB_KEEPALIVES_INTERVAL", default=10)
+)
+_db_options.setdefault("keepalives_count", env.int("DB_KEEPALIVES_COUNT", default=5))
 
 # Redis/Celery config
 REDIS_URL = _docker_compose_redis_host_to_localhost(env("REDIS_URL"))
@@ -296,15 +305,24 @@ if _use_tls_proxy:
         if _cors_re not in CORS_ALLOWED_ORIGIN_REGEXES:
             CORS_ALLOWED_ORIGIN_REGEXES.append(_cors_re)
 
-# Security Settings (strict for production; overridable e.g. docker-compose.local-prod)
+# Security Settings (strict for production; env-overridable for local-prod / TLS proxies)
 CSRF_COOKIE_SECURE = env.bool("CSRF_COOKIE_SECURE", default=True)
 SESSION_COOKIE_SECURE = env.bool("SESSION_COOKIE_SECURE", default=True)
-SECURE_SSL_REDIRECT = env.bool("SECURE_SSL_REDIRECT", default=True)
-SECURE_HSTS_SECONDS = env.int("SECURE_HSTS_SECONDS", default=31536000)  # 1 year
+# Off by default: TLS usually terminates at the reverse proxy. Enable when Django
+# itself should redirect HTTP→HTTPS (and set USE_TLS_PROXY_HEADERS if proxied).
+SECURE_SSL_REDIRECT = env.bool("SECURE_SSL_REDIRECT", default=False)
+# Keep plain-HTTP liveness/readiness probes working even when redirect is on.
+SECURE_REDIRECT_EXEMPT = [
+    r"^health/$",
+    r"^health/live/$",
+]
+# Start conservative; raise toward 31536000 once HTTPS is stable in production.
+SECURE_HSTS_SECONDS = env.int("SECURE_HSTS_SECONDS", default=3600)
 SECURE_HSTS_INCLUDE_SUBDOMAINS = env.bool(
     "SECURE_HSTS_INCLUDE_SUBDOMAINS", default=True
 )
-SECURE_HSTS_PRELOAD = env.bool("SECURE_HSTS_PRELOAD", default=True)
+# Keep preload opt-in; do not submit to the HSTS preload list until intentional.
+SECURE_HSTS_PRELOAD = env.bool("SECURE_HSTS_PRELOAD", default=False)
 SECURE_BROWSER_XSS_FILTER = True
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = "DENY"

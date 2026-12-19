@@ -7,9 +7,8 @@ Domain viewsets live in their apps. Exchange routes are included from
 from django.apps import apps
 from django.urls import include, path
 from rest_framework import routers
-from rest_framework_simplejwt.views import TokenRefreshView
 
-from accounts.jwt_views import CustomTokenObtainPairView
+from accounts.jwt_views import CustomTokenObtainPairView, CustomTokenRefreshView
 from accounts.views import (
     EmailVerificationView,
     LoginView,
@@ -32,7 +31,7 @@ from analytics.views import (
     analytics_export_api,
     analytics_report_detail_api,
 )
-from core.views import InstitutionFeaturesAPIView, branding_api
+from core.views import InstitutionFeaturesAPIView, OpsNoticesAPIView, branding_api
 from documents.views import (
     DocumentCommentViewSet,
     DocumentResubmissionRequestViewSet,
@@ -103,6 +102,11 @@ urlpatterns = [
         InstitutionFeaturesAPIView.as_view(),
         name="institution-features",
     ),
+    path(
+        "ops-notices/",
+        OpsNoticesAPIView.as_view(),
+        name="ops-notices",
+    ),
     # Exchange viewsets + calendar ICS (owned by exchange.urls)
     # Tester toolkit (404s unless TESTER_TOOLS_ENABLED + DEPLOY_TIER=test).
     path("qa/", include("qa.urls")),
@@ -140,7 +144,7 @@ urlpatterns = [
     ),
     path("user-settings/", UserSettingsView.as_view(), name="user-settings"),
     path("token/", CustomTokenObtainPairView.as_view(), name="token_obtain_pair"),
-    path("token/refresh/", TokenRefreshView.as_view(), name="token_refresh"),
+    path("token/refresh/", CustomTokenRefreshView.as_view(), name="token_refresh"),
     # Grades also remain at /grades/api/ (legacy alias). SPA should use /api/grades/.
     path(
         "grades/", include((grades_router.urls, "grades_api"), namespace="grades_api")

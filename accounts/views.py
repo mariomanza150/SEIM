@@ -9,8 +9,8 @@ from rest_framework.permissions import SAFE_METHODS, BasePermission, IsAuthentic
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.authentication import JWTAuthentication
-from rest_framework_simplejwt.tokens import RefreshToken
 
+from accounts.token_family import FamilyRefreshToken
 from core.cache import invalidate_application_api_responses
 from core.permissions import CanManageRoles, IsAdminOrReadOnly
 from core.throttling import BurstRateThrottle, ResendVerificationEmailThrottle
@@ -376,8 +376,8 @@ class LoginView(generics.GenericAPIView):
                 is_active=True,
             )
 
-        # Issue JWT token for API authentication
-        refresh = RefreshToken.for_user(user)
+        # Issue JWT token for API authentication (family-tracked refresh)
+        refresh = FamilyRefreshToken.for_user(user)
         return Response(
             {
                 "refresh": str(refresh),
@@ -544,8 +544,9 @@ class LogoutView(generics.GenericAPIView):
         try:
             refresh_token = request.data.get("refresh")
             if refresh_token:
-                token = RefreshToken(refresh_token)
-                token.blacklist()
+                from accounts.token_family import FamilyAwareLogoutMixin
+
+                FamilyAwareLogoutMixin.revoke_presented_refresh(refresh_token)
         except Exception:
             pass  # Ignore errors for idempotency
 

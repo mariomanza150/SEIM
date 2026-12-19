@@ -8,6 +8,8 @@ import logging
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncWebsocketConsumer
 
+from notifications.jwt_middleware import WS_CLOSE_UNAUTHORIZED
+
 logger = logging.getLogger(__name__)
 
 
@@ -16,7 +18,7 @@ class NotificationConsumer(AsyncWebsocketConsumer):
     WebSocket consumer for handling real-time notifications.
 
     Features:
-    - User authentication (JWT or session)
+    - User authentication (JWT via Sec-WebSocket-Protocol, or session)
     - Subscribe to personal notification channel
     - Real-time notification delivery
     - Mark notifications as read via WebSocket
@@ -31,9 +33,10 @@ class NotificationConsumer(AsyncWebsocketConsumer):
 
         self.user = self.scope.get("user")
 
-        # Reject unauthenticated connections
+        # Reject unauthenticated / invalid-JWT connections with a stable close code
+        # so the SPA can refresh the access token and reconnect.
         if not self.user or isinstance(self.user, AnonymousUser):
-            await self.close()
+            await self.close(code=WS_CLOSE_UNAUTHORIZED)
             return
 
         # Create personal notification channel for this user
