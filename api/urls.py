@@ -7,9 +7,8 @@ Domain viewsets live in their apps. Exchange routes are included from
 from django.apps import apps
 from django.urls import include, path
 from rest_framework import routers
-from rest_framework_simplejwt.views import TokenRefreshView
 
-from accounts.jwt_views import CustomTokenObtainPairView
+from accounts.jwt_views import CustomTokenObtainPairView, CustomTokenRefreshView
 from accounts.views import (
     EmailVerificationView,
     LoginView,
@@ -140,7 +139,7 @@ urlpatterns = [
     ),
     path("user-settings/", UserSettingsView.as_view(), name="user-settings"),
     path("token/", CustomTokenObtainPairView.as_view(), name="token_obtain_pair"),
-    path("token/refresh/", TokenRefreshView.as_view(), name="token_refresh"),
+    path("token/refresh/", CustomTokenRefreshView.as_view(), name="token_refresh"),
     # Grades also remain at /grades/api/ (legacy alias). SPA should use /api/grades/.
     path(
         "grades/", include((grades_router.urls, "grades_api"), namespace="grades_api")
