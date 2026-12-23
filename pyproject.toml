@@ -42,7 +42,7 @@ dependencies = [
     # API Documentation
     "drf-spectacular==0.29.0",
     # Production and Deployment
-    "gunicorn==23.0.0",
+    "gunicorn==27.0.1",
     "whitenoise==6.12.0",
     "sentry-sdk[django]==2.72.0",
     # Utilities
